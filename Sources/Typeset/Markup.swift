@@ -21,6 +21,45 @@ enum Markup {
         return out
     }
 
+    /// A field's markup as runs of text, each italic or not (*italic*; a field has no bold, so ** is dropped).
+    static func runs(_ s: String) -> [(text: String, italic: Bool)] {
+        var out: [(text: String, italic: Bool)] = [], buf = "", italic = false
+        let chars = Array(s)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 1 < chars.count { buf.append(chars[i + 1]); i += 2; continue }
+            if chars[i] == "*" {
+                if i + 1 < chars.count, chars[i + 1] == "*" { i += 2; continue }
+                if !buf.isEmpty { out.append((buf, italic)); buf = "" }
+                italic.toggle(); i += 1; continue
+            }
+            buf.append(chars[i]); i += 1
+        }
+        if !buf.isEmpty { out.append((buf, italic)) }
+        return out
+    }
+
+    /// Lines cut from one run of markup, each made whole: italics open at a line's end close there and open
+    /// again at the start of the next.
+    static func balanced(_ lines: [String]) -> [String] {
+        var open = false
+        return lines.map { l in
+            var s = open ? "*" + l : l
+            let chars = Array(l)
+            var i = 0
+            while i < chars.count {
+                if chars[i] == "\\" { i += 2; continue }
+                if chars[i] == "*" {
+                    if i + 1 < chars.count, chars[i + 1] == "*" { i += 2; continue }
+                    open.toggle()
+                }
+                i += 1
+            }
+            if open { s += "*" }
+            return s
+        }
+    }
+
     private static let italicOpen = "\u{E000}", italicClose = "\u{E001}"
     private static let boldOpen = "\u{E002}", boldClose = "\u{E003}"
 

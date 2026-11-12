@@ -26,18 +26,31 @@ final class FakeDraggingInfo: NSObject, NSDraggingInfo {
     var draggingFormation: NSDraggingFormation = .default
 }
 
-/// `Typeset --render [--issue issue.json] [--out paper.pdf] [--seed N | --as-is] [--guides] [--json layout.json] [--idml paper.idml [--link-images]]`
+/// `Typeset --render [--issue issue.json] [--out paper.pdf] [--seed N | --as-is] [--fill-header] [--guides] [--json layout.json] [--idml paper.idml [--link-images]]`
 /// Lays out an issue without opening a window, using the same generator and composer as the app.
+/// `Typeset --make-components [dir]` writes the shipped Header and Folio as component files (Resources/Components).
 enum Headless {
     static func run(_ args: [String]) -> Int32 {
         FontLoader.registerBundledFonts()
         func value(_ flag: String) -> String? {
             args.firstIndex(of: flag).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
         }
+        if args.contains("--make-components") {
+            let dir = URL(fileURLWithPath: value("--make-components").flatMap { $0.hasPrefix("--") ? nil : $0 } ?? "Resources/Components")
+            do {
+                try BuiltInComponents.write(to: dir)
+                print("wrote Header and Folio to \(dir.path); this build's bundle has \(BuiltInComponents.shippedNames.isEmpty ? "neither as a file" : BuiltInComponents.shippedNames.joined(separator: " and ") + " as files")")
+                return 0
+            }
+            catch { FileHandle.standardError.write("\(error)\n".data(using: .utf8)!); return 1 }
+        }
         let seed = UInt64(value("--seed") ?? "1") ?? 1
         let out = URL(fileURLWithPath: value("--out") ?? "paper.pdf")
-        let source = value("--issue").map { URL(fileURLWithPath: $0) }
-            ?? Bundle.main.url(forResource: "seed-issue", withExtension: "json")!
+        guard let source = value("--issue").map({ URL(fileURLWithPath: $0) })
+                ?? Bundle.main.url(forResource: "seed-issue", withExtension: "json") else {
+            FileHandle.standardError.write("no issue: pass --issue <file.json>, or put a seed-issue.json in Resources/Private\n".data(using: .utf8)!)
+            return 1
+        }
         guard var issue = IssueStore.load(from: source) else {
             FileHandle.standardError.write("can't read \(source.path)\n".data(using: .utf8)!)
             return 1
@@ -47,7 +60,13 @@ enum Headless {
         let t0 = Date()
         // --as-is keeps the layout saved in the issue (the paper as edited); otherwise the generator runs with --seed
         if !(args.contains("--as-is") && issue.layout != nil) {
-            issue.layout = LayoutGenerator(issue: issue, composer: composer, seed: seed).run()
+            issue.generateLayout(composer: composer, seed: seed)
+        }
+        // --fill-header: the Header's teaser frames take stories 3–5 and its image frame the first of their
+        // photos, as the generator teased them before phase 4 (what repro/compare.sh checks against)
+        if args.contains("--fill-header") {
+            let stories = issue.articles.filter { $0.body.contains { !$0.trimmed.isEmpty } }
+            issue.fillHeader(with: Array(stories.dropFirst(2).prefix(BuiltInComponents.headerTeaserLinks.count)))
         }
         let t1 = Date()
         let pages = composer.compose(issue)
@@ -197,7 +216,7 @@ enum Snapshot {
         }
         if let k = value("--select-inset").flatMap(Int.init) {
             let page = store.focusedPage ?? 0
-            if let i = store.issue.layout?.pages[safe: page]?.insets.filter({ $0.kind != .teaser })[safe: k - 1] { store.canvasSelection = .inset(i.id) }
+            if let i = store.issue.layout?.pages[safe: page]?.insets[safe: k - 1] { store.canvasSelection = .inset(i.id) }
         }
         if let (dx, dy) = pair("--nudge-inset"), let id = store.selectedInset, let layout = store.issue.layout,
            let page = layout.pages.firstIndex(where: { $0.insets.contains { $0.id == id } }),
@@ -465,7 +484,7 @@ enum Snapshot {
             }
             for (e, p) in store.extraPages() { print("   extra \(store.extra(e)?.title ?? "?"): pages \(p)") }
             for (i, pg) in (store.issue.layout?.pages ?? []).enumerated() {
-                for inset in pg.insets where inset.kind != .teaser {
+                for inset in pg.insets {
                     let f = inset.frame
                     let who = inset.kind == .extra ? (store.extra(inset.extra)?.title ?? "?") : (store.article(inset.article)?.plainHeadline.prefix(30)).map(String.init) ?? "?"
                     print(String(format: "   page %d %@ (%@): x %.0f y %.0f w %.0f h %.0f", i + 1, inset.kind.rawValue as NSString, who as NSString, f.x, f.y, f.w, f.h))
@@ -482,7 +501,7 @@ enum Snapshot {
 
         let dims = (value("--size") ?? (stage == .pages ? "1500x900" : "1280x860")).split(separator: "x").compactMap { Double($0) }
         let size = CGSize(width: dims.first ?? 1280, height: dims.last ?? 860)
-        let root = ContentView().environment(store).tint(Theme.nameplateRed)
+        let root = ContentView().environment(store).tint(Theme.brandSolid)
         let host = NSHostingView(rootView: root)
         host.sizingOptions = []
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),

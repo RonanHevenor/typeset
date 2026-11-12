@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// The story body: a native text view set in Minion with the paper's indents. Pasting keeps only italics/bold,
+/// The story body: a native text view set in Minion with the paper's indents (none on the first paragraph). Pasting keeps only italics/bold,
 /// cleans quotes and dashes, and the content is stored as paragraphs with *italic* / **bold** markup.
 struct BodyEditor: NSViewRepresentable {
     @Binding var paragraphs: [String]
@@ -27,6 +27,7 @@ struct BodyEditor: NSViewRepresentable {
         tv.usesFindBar = true
         tv.typingAttributes = Markup.baseAttributes()
         tv.textStorage?.setAttributedString(Markup.attributed(paragraphs))
+        tv.textStorage.map { Theme.indentParagraphs($0) }
         tv.delegate = context.coordinator
         context.coordinator.last = paragraphs
         return tv
@@ -36,6 +37,7 @@ struct BodyEditor: NSViewRepresentable {
         context.coordinator.parent = self
         guard paragraphs != context.coordinator.last else { return }
         tv.textStorage?.setAttributedString(Markup.attributed(paragraphs))
+        tv.textStorage.map { Theme.indentParagraphs($0) }
         context.coordinator.last = paragraphs
         tv.invalidateIntrinsicContentSize()
     }
@@ -55,6 +57,7 @@ struct BodyEditor: NSViewRepresentable {
 
         func textDidChange(_ note: Notification) {
             guard let tv = note.object as? TypesetTextView, let storage = tv.textStorage else { return }
+            Theme.indentParagraphs(storage)                         // the first paragraph flush, the rest indented
             let paras = Markup.paragraphs(from: storage)
             last = paras
             parent.paragraphs = paras
@@ -80,7 +83,7 @@ final class TypesetTextView: NSTextView {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: Theme.bodyFont(size: Theme.bodySize, italic: true),
             .foregroundColor: NSColor.placeholderTextColor,
-            .paragraphStyle: Theme.bodyParagraphStyle(size: Theme.bodySize)
+            .paragraphStyle: Theme.bodyParagraphStyle(size: Theme.bodySize, first: true)
         ]
         NSAttributedString(string: placeholder, attributes: attrs).draw(in: bounds.insetBy(dx: textContainerInset.width, dy: textContainerInset.height))
     }

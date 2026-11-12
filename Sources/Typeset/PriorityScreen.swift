@@ -37,7 +37,7 @@ struct PriorityScreen: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Order of Importance")
                 .font(.system(size: 26, weight: .bold))
-            Text("Drag stories into priority order. The top two lead the front page, the next three are teased above the nameplate, and the rest fill the inside pages in this order.")
+            Text("Drag stories into priority order. The top two lead the front page, and the rest fill the inside pages in this order.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -97,7 +97,7 @@ struct PriorityRow: View {
             Text("\(rank)")
                 .font(Theme.headline(28))
                 .monospacedDigit()
-                .foregroundStyle(placement == .frontLead || placement == .front ? Theme.nameplateRed : .secondary)
+                .foregroundStyle(placement == .frontLead || placement == .front ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(.secondary))
                 .frame(width: 42, alignment: .trailing)
             VStack(alignment: .leading, spacing: 4) {
                 Text(article.plainHeadline.isEmpty ? "Untitled story" : article.plainHeadline)
@@ -108,7 +108,7 @@ struct PriorityRow: View {
                     Image(systemName: article.desk.symbol)
                     Text(article.desk.rawValue)
                     Text("·")
-                    Text(article.author.isEmpty ? "No byline" : article.author)
+                    Text(article.author.isEmpty ? "No byline" : Markup.plain(article.author))
                     Text("·")
                     Text("\(article.wordCount) words")
                 }
@@ -161,20 +161,20 @@ struct PlacementBadge: View {
             switch placement {
             case .frontLead: ("Front · Lead", true)
             case .front: ("Front Page", true)
-            case .teased: ("Teased on Front", false)
             case .inside: ("Inside", false)
             case .skipped: ("No Text — Skipped", false)
             }
         }()
-        let red = placement == .frontLead || placement == .front || placement == .teased
+        let front = placement == .frontLead || placement == .front
         Text(title)
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
-            .foregroundStyle(filled ? Color.white : red ? Theme.nameplateRed : Color.secondary)
+            .foregroundStyle(front ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(Color.secondary))
             .background {
-                if filled { Capsule().fill(Theme.nameplateRed.opacity(placement == .frontLead ? 1 : 0.82)) }
-                else { Capsule().strokeBorder(red ? Theme.nameplateRed.opacity(0.6) : Color.secondary.opacity(0.35), lineWidth: 1) }
+                // the front page's stories: the app icon's look, a black tile with rainbow letters
+                if filled { Capsule().fill(Color.black.opacity(placement == .frontLead ? 0.92 : 0.78)) }
+                else { Capsule().strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1) }
             }
             .fixedSize()
     }

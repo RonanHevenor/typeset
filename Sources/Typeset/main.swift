@@ -29,7 +29,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--fetch"), CommandLine.argument
     done.wait()
     exit(status)
 }
-if CommandLine.arguments.contains("--render") {
+if CommandLine.arguments.contains("--render") || CommandLine.arguments.contains("--make-components") {
     exit(Headless.run(Array(CommandLine.arguments.dropFirst())))
 }
 TypesetApp.main()

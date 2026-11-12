@@ -33,11 +33,18 @@ struct PageLayout: Codable, Hashable, Identifiable {
     var isFront = false
     var stories: [StoryBlock] = []
     var insets: [Inset] = []
-    var teasers: [Article.ID] = []      // front page: stories promoted above the nameplate
+    var components: [PlacedComponent] = []   // placed components (Components.swift); stories wrap around them
+    /// Read from a file saved before the Header was a component (the stories teased above the nameplate and the
+    /// teaser photo), kept only until `Issue.migrateComponents` fills the Header with them; never written back.
+    var legacyTeasers: [Article.ID] = []
+    var legacyTeaserPhoto: LegacyTeaserPhoto?
+
+    private enum CodingKeys: String, CodingKey { case id, isFront, stories, insets, teasers, components }
 
     /// Blocks as a reader meets them: down the page, left to right. A story that appears twice continues in this order.
-    var readingOrder: [StoryBlock] {
-        stories.sorted {
+    var readingOrder: [StoryBlock] { Self.readingOrder(stories) }
+    static func readingOrder(_ blocks: [StoryBlock]) -> [StoryBlock] {
+        blocks.sorted {
             abs($0.frame.y - $1.frame.y) > 6 ? $0.frame.y < $1.frame.y : $0.frame.x < $1.frame.x
         }
     }
@@ -87,7 +94,32 @@ extension PageLayout {
         isFront = c.value(.isFront, or: false)
         stories = c.lossy(.stories)
         insets = c.lossy(.insets)
-        teasers = c.lossy(.teasers)
+        components = c.lossy(.components)
+        legacyTeasers = c.lossy(.teasers)
+        legacyTeaserPhoto = (c.lossy(.insets) as [LegacyTeaserPhoto]).first
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(isFront, forKey: .isFront)
+        try c.encode(stories, forKey: .stories); try c.encode(insets, forKey: .insets); try c.encode(components, forKey: .components)
+    }
+}
+
+/// The front page's teaser photo as files before components kept it: an inset of kind "teaser", which is no
+/// longer a kind of inset. Decodes only that; anything else throws, so it's skipped.
+struct LegacyTeaserPhoto: Hashable, Decodable {
+    var article: Article.ID
+    var photo: Photo.ID
+    var focusX: CGFloat = 0.5
+    var focusY: CGFloat = 0.5
+    private enum CodingKeys: String, CodingKey { case kind, article, photo, focusX, focusY }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard try c.decode(String.self, forKey: .kind) == "teaser" else { throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "not a teaser") }
+        article = try c.decode(Article.ID.self, forKey: .article)
+        photo = try c.decode(Photo.ID.self, forKey: .photo)
+        focusX = c.value(.focusX, or: 0.5).clamped(0, 1); focusY = c.value(.focusY, or: 0.5).clamped(0, 1)
     }
 }
 
@@ -124,6 +156,7 @@ struct Guide: Hashable {
 enum LayoutSelection: Hashable {
     case block(StoryBlock.ID)
     case inset(Inset.ID)
+    case component(PlacedComponent.ID)        // a placed component, taken whole (phase 5)
 }
 
 /// A story's module on a page: headline across the top, byline, then body in columns.
@@ -140,7 +173,7 @@ struct StoryBlock: Codable, Hashable, Identifiable {
 
 /// Something placed on the page that text wraps around.
 struct Inset: Codable, Hashable, Identifiable {
-    enum Kind: String, Codable { case photo, pullQuote, teaser, extra }
+    enum Kind: String, Codable { case photo, pullQuote, extra }
     var id = UUID()
     var kind: Kind
     var article: Article.ID?          // the story this belongs to; nil for an ad or graphic

@@ -17,13 +17,8 @@ struct ExtraEditor: View {
                 sizing
                 if extra.kind != .ad {
                     VStack(alignment: .leading, spacing: 8) {
-                        TextField("Caption", text: $extra.caption, prompt: Text("Caption"), axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .font(Theme.caption(15))
-                        TextField("Credit", text: $extra.credit, prompt: Text("Credit"))
-                            .textFieldStyle(.plain)
-                            .font(Theme.bylineTitle(14))
-                            .foregroundStyle(.secondary)
+                        MarkupField(markup: $extra.caption, placeholder: "Caption", font: HouseStyle.font("MinionPro-Bold", 15))
+                        MarkupField(markup: $extra.credit, placeholder: "Credit", font: HouseStyle.font("MyriadPro-It", 14), color: .secondaryLabelColor)
                     }
                 }
                 HStack {
@@ -56,9 +51,9 @@ struct ExtraEditor: View {
                 Image(systemName: "chevron.down").font(.caption2.weight(.bold))
             }
             .font(.caption.weight(.bold))
-            .foregroundStyle(Theme.nameplateRed)
+            .foregroundStyle(Theme.rainbow)
             .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Theme.nameplateRed.opacity(0.1), in: Capsule())
+            .background(Capsule().fill(Theme.rainbow.opacity(0.12)))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

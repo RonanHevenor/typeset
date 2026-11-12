@@ -14,6 +14,8 @@ enum DragItem: Hashable {
     case photo(Article.ID, Photo.ID)
     case quote(Article.ID)
     case extra(Extra.ID)
+    /// A component from the sidebar, at the version picked there.
+    case component(Component.ID, Int)
 
     var string: String {
         switch self {
@@ -21,6 +23,7 @@ enum DragItem: Hashable {
         case .photo(let a, let p): "photo:\(a.uuidString)/\(p.uuidString)"
         case .quote(let a): "quote:\(a.uuidString)"
         case .extra(let e): "extra:\(e.uuidString)"
+        case .component(let c, let v): "component:\(c.uuidString)/\(v)"
         }
     }
 
@@ -35,6 +38,10 @@ enum DragItem: Hashable {
             let ids = parts[1].split(separator: "/").map(String.init)
             guard ids.count == 2, let a = UUID(uuidString: ids[0]), let p = UUID(uuidString: ids[1]) else { return nil }
             self = .photo(a, p)
+        case "component":
+            let ids = parts[1].split(separator: "/").map(String.init)
+            guard ids.count == 2, let c = UUID(uuidString: ids[0]), let v = Int(ids[1]) else { return nil }
+            self = .component(c, v)
         default: return nil
         }
     }
@@ -125,6 +132,7 @@ final class RowDragView: NSView, NSDraggingSource {
         store?.inspectorDrag = nil
         store?.dropTarget = nil
         store?.dropPreview = nil
+        store?.activeGuides = nil
     }
 
     /// What follows the pointer: a small card with the thumbnail and the name.
@@ -158,37 +166,104 @@ final class RowDragView: NSView, NSDraggingSource {
     }
 }
 
-// MARK: AppKit drop target
+// MARK: AppKit page view: the pointer and drops
 
-/// An AppKit drop target laid over a page. It only takes hits while one of our drags is in flight, so the handles
-/// beneath it keep getting clicks the rest of the time.
+/// The one AppKit view over a page. It takes every left-button press, drag and release over the page (and over
+/// the selected item's edge band just past the page's edge), and every pointer move, and feeds them to the
+/// store's pointer state machine in page points. Right-clicks, scrolls and pinches pass through. While one of our
+/// inspector drags is in flight it is also the page's drop target.
 struct PageDropTarget: NSViewRepresentable {
     @Environment(IssueStore.self) private var store
+    @Environment(CanvasPointerUI.self) private var ui
     let index: Int
+    /// How far the view reaches past the page on every side, in screen points.
+    var pad: CGFloat = 0
 
     func makeNSView(context: Context) -> PageDropView { PageDropView() }
 
-    func updateNSView(_ v: PageDropView, context: Context) { v.store = store; v.index = index }
+    func updateNSView(_ v: PageDropView, context: Context) {
+        v.store = store; v.index = index; v.pad = pad; v.ui = ui
+        ui.views[index] = .init(view: v)
+    }
 }
 
 final class PageDropView: NSView {
     weak var store: IssueStore?
+    weak var ui: CanvasPointerUI?
     var index = 0
+    /// The band around the page the view covers, in screen points: the selected item's edge reaches past the
+    /// page's edge (IB-10).
+    var pad: CGFloat = 0
+    private var resignObserver: NSObjectProtocol?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         registerForDraggedTypes([.string, .fileURL])
     }
     required init?(coder: NSCoder) { fatalError() }
+    deinit { if let o = resignObserver { NotificationCenter.default.removeObserver(o) } }
 
     override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { false }
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        DragSession.active ? super.hitTest(point) : nil
+    /// The page's rect in this view.
+    var pageRect: CGRect {
+        let z = store?.zoom ?? 1
+        return CGRect(x: pad, y: pad, width: HouseStyle.page.width * z, height: HouseStyle.page.height * z)
     }
 
-    // Pointer tracking for the page: every move, whatever is under it, so the handles always know which edge
-    // of the selected item the pointer is on and the cursor changes the moment it crosses onto one.
+    /// A point in this view, in page points.
+    func pagePoint(_ local: CGPoint) -> CGPoint {
+        let z = store?.zoom ?? 1
+        return CGPoint(x: (local.x - pad) / z, y: (local.y - pad) / z)
+    }
+
+    /// Whether a left press at `local` is this page's: anywhere on the page, and in the band past its edge only
+    /// where the selected item's edge is.
+    func takesPress(at local: CGPoint) -> Bool {
+        guard let store, bounds.contains(local), store.inPlace == nil else { return false }
+        if pageRect.contains(local) { return true }
+        return store.hit(at: pagePoint(local), on: index).edge != nil
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if DragSession.active { return super.hitTest(point) }
+        guard let superview else { return nil }
+        let local = convert(point, from: superview)
+        switch NSApp.currentEvent?.type {
+        case .leftMouseDown, .leftMouseDragged, .leftMouseUp:
+            return takesPress(at: local) ? self : nil
+        case .rightMouseDown, .otherMouseDown:
+            // the menu underneath asks the hit test what's here: make sure it's asking about this point
+            if bounds.contains(local) { hover(at: local) }
+            return nil
+        case .scrollWheel, .magnify:
+            // the canvas moves under a still pointer: work out what's under it once it has
+            if bounds.contains(local) { DispatchQueue.main.async { [weak self] in self?.ui?.rehoverAtMouse() } }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let o = resignObserver { NotificationCenter.default.removeObserver(o); resignObserver = nil }
+        guard let window else { return }
+        // the app or window lost the mouse mid-gesture: the mouse-up won't come (rule 6)
+        resignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lostMouse() }
+        }
+    }
+
+    /// Close a gesture whose mouse-up will never arrive.
+    func lostMouse() {
+        guard let store, store.lostMouse() else { return }
+        NSCursor.arrow.set()
+    }
+
+    // MARK: hover
+
     private var tracking: NSTrackingArea?
 
     override func updateTrackingAreas() {
@@ -199,51 +274,165 @@ final class PageDropView: NSView {
         tracking = t
     }
 
-    override func mouseEntered(with event: NSEvent) { track(event) }
-    override func mouseMoved(with event: NSEvent) { track(event) }
+    override func mouseEntered(with event: NSEvent) { hover(at: convert(event.locationInWindow, from: nil)) }
+    override func mouseMoved(with event: NSEvent) {
+        // a plain move with a gesture still open: its mouse-up was lost while the window stayed key (rule 6)
+        if let store, store.pointer.isActive, !DragSession.active, NSEvent.pressedMouseButtons & 1 == 0 {
+            store.pointerHoverButtonUp(at: nil, on: index)
+            ui?.setHovered(nil)
+        }
+        hover(at: convert(event.locationInWindow, from: nil))
+    }
 
     override func mouseExited(with event: NSEvent) {
-        guard let store, store.hover?.page == index else { return }
-        store.hover = nil
-        if store.hoverZone != nil { store.hoverZone = nil }
-        if store.dragging == nil, !store.resizing, !DragSession.active { NSCursor.arrow.set() }
+        guard let store, !store.pointer.isActive, !DragSession.active else { return }
+        leave()
     }
 
-    private func track(_ event: NSEvent) {
-        guard let store, store.dragging == nil, !store.resizing, !DragSession.active else { return }
-        let p = convert(event.locationInWindow, from: nil)
-        let z = store.zoom
-        let pt = CGPoint(x: p.x / z, y: p.y / z)
-        store.hover = (index, pt)
-        let zone = store.zone(at: pt, on: index)
-        if zone != store.hoverZone { store.hoverZone = zone }
-        (zone?.cursor ?? (store.itemUnder(pt, on: index) ? NSCursor.openHand : NSCursor.arrow)).set()
+    private func leave() {
+        guard let store, store.hover?.page == index else { return }
+        store.pointerHover(at: nil, on: index)
+        if ui?.hovered?.page == index { ui?.setHovered(nil) }
+        toolTip = nil
+        NSCursor.arrow.set()
     }
+
+    /// The pointer over this view with no button down: what's under it, from the hit test, sets the hover, the
+    /// edge, the cursor and the help text. Returns the hit.
+    @discardableResult
+    func hover(at local: CGPoint) -> CanvasHit? {
+        guard let store, !DragSession.active, bounds.contains(local) else { return nil }
+        guard let h = store.pointerHover(at: pagePoint(local), on: index) else { return nil }
+        let item = h.selection.map { CanvasPointerUI.Hovered(page: index, item: $0) }
+        if item != ui?.hovered { ui?.setHovered(item); toolTip = store.helpText(for: h.selection, on: index) }
+        if window != nil { h.cursor.set() }
+        return h
+    }
+
+    /// Where the mouse is now, in this view's coordinates; a self-test swaps it for a fixed window point.
+    static var mouseNow: (PageDropView) -> CGPoint? = { v in
+        v.window.map { v.convert($0.mouseLocationOutsideOfEventStream, from: nil) }
+    }
+
+    func rehoverAtMouse() {
+        guard let store, !store.pointer.isActive, let local = Self.mouseNow(self) else { return }
+        if bounds.contains(local) { hover(at: local) } else if store.hover?.page == index { leave() }
+    }
+
+    // MARK: the press
+
+    override func mouseDown(with event: NSEvent) {
+        guard let store else { return }
+        let p = pagePoint(convert(event.locationInWindow, from: nil))
+        ui?.fromPointer(store) {
+            store.pointerDown(at: p, on: index, modifiers: .init(event.modifierFlags), clickCount: event.clickCount)
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let store, store.pointer.isActive else { return }
+        let loc = location(event)
+        ui?.fromPointer(store) { store.pointerMoved(to: loc, modifiers: .init(event.modifierFlags)) }
+        setGestureCursor()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let store, store.pointer.isActive else { return }
+        if store.pointer.phase == .pressed {
+            // no drag event came between the press and this release: let the move start first, so a jump onto
+            // another page or the inspector is routed there like any drag
+            let first = location(event)
+            ui?.fromPointer(store) { store.pointerMoved(to: first, modifiers: .init(event.modifierFlags)) }
+        }
+        let loc = location(event)
+        ui?.fromPointer(store) { store.pointerUp(at: loc, modifiers: .init(event.modifierFlags)) }
+        // what's under the pointer now, with the new selection and geometry
+        let local = convert(event.locationInWindow, from: nil)
+        if bounds.contains(local) { hover(at: local) } else { ui?.rehoverAtMouse() }
+    }
+
+    /// Where the pointer is for the gesture under way. Only a move looks for the page under the pointer (or the
+    /// inspector); a press, resize, crop or byline pull stays on the page it started on, even past its edge.
+    func location(_ event: NSEvent) -> IssueStore.PointerLocation {
+        guard let store else { return .page(index, .zero) }
+        let start = store.pointer.page
+        let w = event.locationInWindow
+        guard store.pointer.phase == .dragging else {
+            let home = ui?.views[start]?.view ?? self
+            return .page(start, home.pagePoint(home.convert(w, from: nil)))
+        }
+        let areas = ui?.pageAreas(in: window) ?? [area()]
+        return PointerRouting.location(w, pages: areas, canvasMaxX: canvasMaxX(), inspector: store.showInspector, start: start, zoom: store.zoom)
+    }
+
+    /// This page in window coordinates: its whole frame, and the part the canvas shows.
+    func area() -> PointerRouting.PageArea {
+        let frame = convert(pageRect, to: nil)
+        var visible = convert(visibleRect.intersection(pageRect), to: nil)
+        if let sv = enclosingScrollView { visible = visible.intersection(sv.convert(sv.bounds, to: nil)) }
+        return .init(index: index, frame: frame, visible: visible.isNull ? .zero : visible)
+    }
+
+    private func canvasMaxX() -> CGFloat? {
+        if let sv = enclosingScrollView { return sv.convert(sv.bounds, to: nil).maxX }
+        return ui?.canvasMaxX
+    }
+
+    private func setGestureCursor() {
+        guard let store else { return }
+        switch store.pointer.phase {
+        case .dragging: (store.dragOutside ? NSCursor.dragCopy : NSCursor.closedHand).set()
+        case .cropping: NSCursor.closedHand.set()
+        case .pullingFill: (store.dropPreview != nil ? NSCursor.closedHand : NSCursor.disappearingItem).set()
+        case .resizing: store.pointer.zone?.cursor.set()
+        case .bylineWidth: NSCursor.resizeLeftRight.set()
+        case .marquee: NSCursor.crosshair.set()
+        case .idle, .pressed: break
+        }
+    }
+
+    // MARK: dropping from the inspector
 
     /// Where the pointer is, in page points.
     private func pagePoint(_ info: NSDraggingInfo) -> CGPoint {
-        let p = convert(info.draggingLocation, from: nil)
-        let z = store?.zoom ?? 1
-        return CGPoint(x: p.x / z, y: p.y / z)
+        pagePoint(convert(info.draggingLocation, from: nil))
+    }
+
+    /// The dashed preview for an item dragged in from the inspector, with the same snapping and guides as a drag
+    /// on the page: ⌘ turns snapping off (IB-14).
+    func preview(_ item: DragItem, at p: CGPoint, modifiers: IssueStore.PointerModifiers) {
+        guard let store else { return }
+        store.dropTarget = index
+        store.snapOff = modifiers.contains(.command)
+        defer { store.snapOff = false }
+        let r = store.frame(for: item, on: index, at: p)
+        store.dropPreview = r
+        if let r, !modifiers.contains(.command) {
+            store.activeGuides = (index, store.snap(r, page: index, move: false).guides)
+        } else {
+            store.activeGuides = nil
+        }
     }
 
     private func update(_ info: NSDraggingInfo) {
         guard let store else { return }
-        store.dropTarget = index
         if let item = DragItem.read(info.draggingPasteboard) {
-            store.dropPreview = store.frame(for: item, on: index, at: pagePoint(info))
+            preview(item, at: pagePoint(info), modifiers: .init(NSEvent.modifierFlags))
         } else {
+            store.dropTarget = index
             store.dropPreview = nil
         }
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if store?.inPlace != nil { return [] }                      // the paper takes nothing while a component is edited in place
         dragLog.info("page \(self.index + 1) drag entered, types \(sender.draggingPasteboard.types?.map(\.rawValue).joined(separator: ",") ?? "-", privacy: .public)")
         update(sender)
         return .copy
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        if store?.inPlace != nil { return [] }
         update(sender)
         return .copy
     }
@@ -252,17 +441,21 @@ final class PageDropView: NSView {
         guard let store, store.dropTarget == index else { return }
         store.dropTarget = nil
         store.dropPreview = nil
+        store.activeGuides = nil
     }
 
-    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { true }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { store?.inPlace == nil }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let store else { return false }
         store.dropTarget = nil
         store.dropPreview = nil
+        store.activeGuides = nil
         let point = pagePoint(sender)
         let pb = sender.draggingPasteboard
         if let item = DragItem.read(pb) {
+            store.snapOff = NSEvent.modifierFlags.contains(.command)
+            defer { store.snapOff = false }
             let ok = store.place(item, on: index, at: point)
             dragLog.info("page \(self.index + 1) drop \(item.string, privacy: .public) at \(Int(point.x)),\(Int(point.y)): \(ok)")
             return ok
@@ -282,7 +475,7 @@ struct PageDropDelegate: DropDelegate {
     let index: Int
 
     func validateDrop(info: DropInfo) -> Bool {
-        let ok = info.hasItemsConforming(to: DragItem.types + [.fileURL])
+        let ok = store.inPlace == nil && info.hasItemsConforming(to: DragItem.types + [.fileURL])
         dragLog.info("swiftui validateDrop page \(index + 1): \(ok)")
         return ok
     }
@@ -301,8 +494,10 @@ struct PageDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         store.dropTarget = nil
         store.dropPreview = nil
+        store.activeGuides = nil
         store.inspectorDrag = nil
         let point = pagePoint(info)
+        let snapOff = NSEvent.modifierFlags.contains(.command)
         dragLog.info("swiftui performDrop page \(index + 1) at \(Int(point.x)),\(Int(point.y))")
         let files = info.itemProviders(for: [.fileURL])
         if !files.isEmpty {
@@ -326,7 +521,7 @@ struct PageDropDelegate: DropDelegate {
                     dragLog.error("swiftui drop payload unreadable: \(error?.localizedDescription ?? "-", privacy: .public)")
                     return
                 }
-                DispatchQueue.main.async { _ = store.place(item, on: index, at: point) }
+                DispatchQueue.main.async { store.snapOff = snapOff; _ = store.place(item, on: index, at: point); store.snapOff = false }
             }
         }
         return !texts.isEmpty
@@ -339,7 +534,9 @@ struct PageDropDelegate: DropDelegate {
     private func update(_ info: DropInfo) {
         store.dropTarget = index
         guard let item = store.inspectorDrag, !info.hasItemsConforming(to: [.fileURL]) else { store.dropPreview = nil; return }
+        store.snapOff = NSEvent.modifierFlags.contains(.command)
         store.dropPreview = store.frame(for: item, on: index, at: pagePoint(info))
+        store.snapOff = false
     }
 }
 
@@ -400,6 +597,15 @@ enum ResizeZone: CaseIterable {
         case .nw, .w, .sw: .w
         case .ne, .e, .se: .e
         case .n, .s: nil
+        }
+    }
+
+    /// The same zone with its horizontal part dropped (an upright line in the component editor).
+    var heightOnly: ResizeZone? {
+        switch self {
+        case .nw, .n, .ne: .n
+        case .sw, .s, .se: .s
+        case .e, .w: nil
         }
     }
 

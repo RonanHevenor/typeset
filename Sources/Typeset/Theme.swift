@@ -9,10 +9,21 @@ enum Theme {
     static let bylineRed = Color(red: 0.8528, green: 0.2622, blue: 0.1580)
     static let rule = Color.primary.opacity(0.14)
 
+    // The app's own colours (not the paper's): the rainbow from the app icon, left to right
+    // (`tools/make_resources.py icon`). Red in the app's chrome means a status or a problem, nothing else.
+    static let rainbowColors: [Color] = EmptyFrameArt.rainbow.map { Color(nsColor: $0) }
+    static let rainbow = LinearGradient(colors: rainbowColors, startPoint: .leading, endPoint: .trailing)
+    /// One colour standing for the rainbow, for the few system controls that take only a solid tint
+    /// (the sidebar's selected row, focus rings): the rainbow's blue.
+    static let brandSolid = rainbowColors[4]
+
+    /// The app's name as its icon sets it: SF Pro at weight 900, the letters a left-to-right rainbow.
+    static func wordmark(_ size: CGFloat) -> Font { .system(size: size, weight: .black) }
+
     static let bodySize: CGFloat = 15.5
 
     static func font(_ postScript: String, size: CGFloat, fallback: Font) -> Font {
-        NSFont(name: postScript, size: size) != nil ? .custom(postScript, size: size) : fallback
+        FontCheck.resolve(postScript).map { .custom($0, size: size) } ?? fallback
     }
 
     static func headline(_ size: CGFloat) -> Font { font("UtopiaStd-SemiboldSubh", size: size, fallback: .system(size: size, weight: .semibold, design: .serif)) }
@@ -34,13 +45,28 @@ enum Theme {
         return NSFont(descriptor: f.fontDescriptor.withSymbolicTraits(traits), size: size) ?? f
     }
 
-    /// Body paragraphs as the paper sets them: first-line indent, no space between paragraphs.
-    static func bodyParagraphStyle(size: CGFloat) -> NSParagraphStyle {
+    /// Body paragraphs as the paper sets them: a first-line indent, except the story's first paragraph (`first`),
+    /// which is flush left.
+    static func bodyParagraphStyle(size: CGFloat, first: Bool = false) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
-        p.firstLineHeadIndent = size * 1.5
+        p.firstLineHeadIndent = first ? 0 : size * 1.5
         p.lineHeightMultiple = 1.32
         p.paragraphSpacing = size * 0.25
         return p
+    }
+
+    /// Sets the editor's text as the paper does: every paragraph indented but the first.
+    static func indentParagraphs(_ s: NSMutableAttributedString, size: CGFloat = bodySize) {
+        guard s.length > 0 else { return }
+        let ns = s.string as NSString
+        let first = ns.paragraphRange(for: NSRange(location: 0, length: 0))
+        s.beginEditing()
+        s.addAttribute(.paragraphStyle, value: bodyParagraphStyle(size: size, first: true), range: first)
+        if NSMaxRange(first) < s.length {
+            s.addAttribute(.paragraphStyle, value: bodyParagraphStyle(size: size),
+                           range: NSRange(location: NSMaxRange(first), length: s.length - NSMaxRange(first)))
+        }
+        s.endEditing()
     }
 
     /// Byline titles used in the paper, derived from a staff-box role.
@@ -63,12 +89,15 @@ enum Theme {
 }
 
 enum FontLoader {
-    /// Register the paper's fonts bundled with the app (Contents/Resources/Fonts), process-wide.
+    /// Register the paper's fonts, for this process: any a build carries (Contents/Resources/Fonts) and the ones
+    /// added in setup (Application Support/Typeset/Fonts). Fonts installed on the Mac need nothing.
     static func registerBundledFonts() {
-        guard let dir = Bundle.main.resourceURL?.appendingPathComponent("Fonts"),
-              let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
-        for url in files where ["otf", "ttf"].contains(url.pathExtension.lowercased()) {
-            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        let dirs = [Bundle.main.resourceURL?.appendingPathComponent("Fonts"), FontCheck.userFontsDir].compactMap { $0 }
+        for dir in dirs {
+            guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+            for url in files where FontCheck.fontExtensions.contains(url.pathExtension.lowercased()) {
+                CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            }
         }
     }
 }

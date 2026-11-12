@@ -4,6 +4,8 @@ import AppKit
 /// captions; the story's page gives what the API keeps private: the byline titles and the photo credits.
 enum PolyWeb {
     static let site = URL(string: "https://poly.rpi.edu")!
+    /// Reading from the website is The Polytechnic's alone (its site's API): offered when setup names that site.
+    static var enabled: Bool { let h = Paper.host.lowercased(); return h == "poly.rpi.edu" || h.hasSuffix(".poly.rpi.edu") }
 
     enum Failure: LocalizedError {
         case notThePoly, notFound(String), unreadable(String)
@@ -234,7 +236,7 @@ enum PolyWeb {
         return Array(titles.prefix(max(authors, 1)))
     }
 
-    /// Photo credits in page order ("Anthony Santiago/The Polytechnic"): the staff link set beside each caption.
+    /// Photo credits in page order ("Sam Rivera/The Polytechnic"): the staff link set beside each caption.
     private static func photoCredits(in html: String) -> [String] {
         let body = html.range(of: "<article").map { String(html[$0.lowerBound...]) } ?? html
         // the gallery sets "/The Polytechnic" after the link, the single photos inside it

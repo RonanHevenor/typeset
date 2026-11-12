@@ -9,14 +9,16 @@ final class IssueStore {
     var issue = Issue()
     var selection: Article.ID?
     var search = ""
-    var staff: [StaffMember] = []
+    /// The paper's staff, from setup (Setup.swift).
+    var staff: [StaffMember] { Setup.shared.paper.staff }
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// Set when the saved issue couldn't be read: what happened and where the file was kept. Shown once on launch.
     var loadProblem: String?
+    /// The .typeset file this issue belongs to and whether it has unsaved changes (IssueStore+Files.swift).
+    var document = IssueDocument()
 
     /// `backgroundFits`: copyfit off the main thread (the app). The headless harness and tests fit synchronously.
     init(backgroundFits: Bool = false) {
-        staff = Self.loadStaff()
         if backgroundFits {
             composer.worker = FitWorker()
             composer.onFitsReady = { [weak self] in self?.fitsArrived &+= 1 }
@@ -30,11 +32,13 @@ final class IssueStore {
                 let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd-HHmmss"
                 let kept = Self.supportDir.appendingPathComponent("issue-unreadable-\(f.string(from: Date())).json")
                 try? FileManager.default.copyItem(at: saved, to: kept)
-                loadProblem = "The saved issue couldn't be read, so Typeset opened the sample issue. The file was kept as \(kept.lastPathComponent) in \(Self.supportDir.path)."
+                loadProblem = "The saved issue couldn't be read, so Typeset started a new one. The file was kept as \(kept.lastPathComponent) in \(Self.supportDir.path)."
             }
+            // a build may carry a seed issue to start from (Resources/Private); otherwise the first issue starts empty
             if let seed = Bundle.main.url(forResource: "seed-issue", withExtension: "json"), let s = Self.load(from: seed) { issue = s }
         }
         selection = issue.articles.first?.id
+        restoreDocument()
         // a save still waiting when the app quits is written before it goes
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.flushSave() }
@@ -82,6 +86,7 @@ final class IssueStore {
     }
     static func load(from url: URL) -> Issue? {
         guard let data = try? Data(contentsOf: url), var issue = try? decoder().decode(Issue.self, from: data) else { return nil }
+        issue.migrateComponents()                 // a file from before the Header and Folio were components gets them
         // early seeds carried the printed issue's jumps ("### Continued on Page 7", "*Continued from Page 1.*")
         for i in issue.articles.indices {
             issue.articles[i].body.removeAll { $0.range(of: #"^#{1,6}\s*Continued (on|from) Page \d+\.?$"#, options: .regularExpression) != nil }
@@ -90,11 +95,6 @@ final class IssueStore {
             }
         }
         return issue
-    }
-    static func loadStaff() -> [StaffMember] {
-        guard let url = Bundle.main.url(forResource: "staff", withExtension: "json"),
-              let data = try? Data(contentsOf: url) else { return [] }
-        return (try? JSONDecoder().decode([StaffMember].self, from: data)) ?? []
     }
 
     func scheduleSave() {
@@ -115,7 +115,7 @@ final class IssueStore {
     }
 
     func saveNow() {
-        if let data = try? Self.encoder().encode(issue) { try? data.write(to: Self.saveURL, options: .atomic) }
+        if let data = try? Self.encoder().encode(issue) { try? data.write(to: Self.saveURL, options: .atomic); noteWorkingCopy(data) }
     }
 
     // MARK: queries
@@ -151,7 +151,7 @@ final class IssueStore {
 
     func pasteArticle() {
         // a poly.rpi.edu link on the clipboard is read from the website instead
-        if let link = NSPasteboard.general.string(forType: .string), !link.contains("\n"), PolyWeb.slug(in: link) != nil {
+        if PolyWeb.enabled, let link = NSPasteboard.general.string(forType: .string), !link.contains("\n"), PolyWeb.slug(in: link) != nil {
             addFromLink(link); return
         }
         guard let a = SmartPaste.article(staff: staff, desk: currentDesk) else { NSSound.beep(); return }
@@ -292,6 +292,7 @@ final class IssueStore {
         if issue.extras.contains(where: { $0.id == id }) { removeExtra(id); return }
         guard let i = issue.articles.firstIndex(where: { $0.id == id }) else { return }
         issue.articles.remove(at: i)
+        dropFills(article: id)
         if selection == id { selection = issue.articles.indices.contains(i) ? issue.articles[i].id : issue.articles.last?.id }
         scheduleSave()
     }
@@ -326,7 +327,19 @@ final class IssueStore {
     var showInspector = UserDefaults.standard.object(forKey: "showInspector") as? Bool ?? true {
         didSet { UserDefaults.standard.set(showInspector, forKey: "showInspector") }
     }
-    var canvasSelection: LayoutSelection?
+    /// The selected item when one is selected; nil when nothing is, or when several are (then `selectionSet` holds
+    /// them: Store+MultiSelect.swift). Setting it selects that one item alone.
+    var canvasSelection: LayoutSelection? {
+        didSet { if !keepsSelectionSet { let s: Set<LayoutSelection> = canvasSelection.map { [$0] } ?? []; if selectionSet != s { selectionSet = s } } }
+    }
+    /// Everything selected on the canvas (phase 7): one item, or several on one page.
+    var selectionSet: Set<LayoutSelection> = []
+    @ObservationIgnored var keepsSelectionSet = false
+    /// A placed component being edited in place (Store+InPlace.swift).
+    var inPlace: InPlaceEdit?
+    /// The pointer gesture on the canvas (`Store+Pointer.swift`), and a switch the gesture throws while ⌘ is held.
+    var pointer = PointerState()
+    @ObservationIgnored var snapOff = false
     /// Where the pointer is over a page, kept by the page's own view; the edge of the selected item under it,
     /// which the handles show and the cursor follows; and whether an edge is being pulled right now.
     @ObservationIgnored var hover: (page: Int, point: CGPoint)?
@@ -350,32 +363,8 @@ final class IssueStore {
 
     func zoomToFit() { zoom = ((canvasViewport.width - 96) / HouseStyle.page.width).clamped(0.25, 2) }
 
-    /// The edge or corner of the selected item under a point on a page, in page points.
-    func zone(at p: CGPoint, on page: Int) -> ResizeZone? {
-        let reach = BlockHandle.reach / zoom, corner = 12 / zoom
-        /// The band outside a selected frame belongs to it only where nothing else lies: over a neighbouring story
-        /// or picture, a click there picks the neighbour.
-        func yielding(_ z: ResizeZone?, outside f: CGRect, except id: UUID) -> ResizeZone? {
-            guard let z, !f.contains(p), let pl = issue.layout?.pages[safe: page] else { return z }
-            let frames = displayPages[safe: page]?.insetFrames ?? [:]
-            let underOther = pl.stories.contains { $0.id != id && $0.frame.rect.contains(p) }
-                || pl.insets.contains { $0.id != id && $0.kind != .teaser && (frames[$0.id] ?? $0.frame.rect).contains(p) }
-            return underOther ? nil : z
-        }
-        switch canvasSelection {
-        case .block(let id):
-            guard let (bp, b) = block(id), bp == page else { return nil }
-            return yielding(ResizeZone.at(p, in: b.frame.rect, reach: reach, corner: corner), outside: b.frame.rect, except: id)
-        case .inset(let id):
-            guard let pl = issue.layout?.pages[safe: page], let inset = pl.insets.first(where: { $0.id == id }),
-                  let full = displayPages[safe: page]?.insetFrames[id] else { return nil }
-            if inset.kind == .teaser { return nil }               // the teaser's box is the front page template's: only its crop moves
-            let z = ResizeZone.at(p, in: full, reach: reach, corner: corner)
-            return yielding(inset.kind == .pullQuote ? z?.widthOnly : z, outside: full, except: id)
-        case nil:
-            return nil
-        }
-    }
+    /// The edge or corner of the selected item under a point on a page, in page points (`CanvasHitTest`).
+    func zone(at p: CGPoint, on page: Int) -> ResizeZone? { hit(at: p, on: page).edge }
 
     /// Where the body starts in every block of a page, bylines held level with their neighbours' included.
     func bodyTops(on page: Int) -> [StoryBlock.ID: CGFloat] {
@@ -391,13 +380,8 @@ final class IssueStore {
         return out
     }
 
-    /// Whether a point on a page is over a block or a picture: something that can be picked up.
-    func itemUnder(_ p: CGPoint, on page: Int) -> Bool {
-        guard let pl = issue.layout?.pages[safe: page] else { return false }
-        if pl.stories.contains(where: { $0.frame.rect.contains(p) }) { return true }
-        let frames = displayPages[safe: page]?.insetFrames ?? [:]
-        return pl.insets.contains { (frames[$0.id] ?? $0.frame.rect).contains(p) }
-    }
+    /// Whether a point on a page is over a block or a picture: something that can be picked up (`CanvasHitTest`).
+    func itemUnder(_ p: CGPoint, on page: Int) -> Bool { hit(at: p, on: page).isItem }
 
     var selectedInset: Inset.ID? {
         get { if case .inset(let id) = canvasSelection { id } else { nil } }
@@ -427,22 +411,22 @@ final class IssueStore {
 
     var grid: Grid { issue.layout?.grid ?? Grid(columns: 3) }
 
-    enum Placement { case frontLead, front, teased, inside, skipped }
+    enum Placement { case frontLead, front, inside, skipped }
 
-    /// Where each story lands by rank: the top two lead the front page, the next three are teased above the nameplate.
+    /// Where each story lands by rank: the top two lead the front page, the rest go inside.
     var placements: [Article.ID: Placement] {
         var out: [Article.ID: Placement] = [:]
         var rank = 0
         for a in issue.articles {
             guard a.body.contains(where: { !$0.trimmed.isEmpty }) else { out[a.id] = .skipped; continue }
-            out[a.id] = rank == 0 ? .frontLead : rank == 1 ? .front : rank < 5 ? .teased : .inside
+            out[a.id] = rank == 0 ? .frontLead : rank == 1 ? .front : .inside
             rank += 1
         }
         return out
     }
 
     func go(to stage: Stage) {
-        if stage == .pages, issue.layout == nil { generate(); return }
+        if stage == .pages, issue.paperNotGenerated { generate(); return }
         issue.stage = stage
         scheduleSave()
     }
@@ -457,8 +441,9 @@ final class IssueStore {
     }
 
     func generate() {
+        guard !isEditingTemplate else { return }               // a template has no stories to lay out
         edit("Generate Paper") {
-            issue.layout = LayoutGenerator(issue: issue, composer: composer, seed: UInt64.random(in: 1...UInt64.max)).run()
+            issue.generateLayout(composer: composer, seed: UInt64.random(in: 1...UInt64.max))
         }
         issue.stage = .pages
         canvasSelection = nil
@@ -511,24 +496,29 @@ final class IssueStore {
         guard editing else { return }
         editing = false
         guard editBefore != issue.layout else { return }
-        registerUndo(editBefore, name)
+        // one undo step per gesture, even when two gestures close in one turn of the run loop (a lost drag closed
+        // by the next press, or events fed in a row): the step is a group of its own, never merged by the event
+        // grouping with what was registered before or after it (IB-16)
+        if let um = undoManager, !um.isUndoing, !um.isRedoing {
+            if um.groupsByEvent, um.groupingLevel == 1 { um.endUndoGrouping() }    // close the event's open group, as undo() does
+            um.beginUndoGrouping()
+            registerUndo(editBefore, name)
+            um.endUndoGrouping()
+        } else {
+            registerUndo(editBefore, name)
+        }
         scheduleSave()
     }
 
     /// A drag whose end the canvas never heard about: close its edit session as the end would have, so later
     /// drags get the quick fits again and the next undo step starts from here, not from before the lost drag.
-    func recoverLostDrag() {
-        dragging = nil
-        resizing = false
-        guard editing else { activeGuides = nil; fitBand = nil; return }
-        endEdit("Edit")
-    }
+    func recoverLostDrag() { pointerCancelled() }
 
     private func registerUndo(_ before: IssueLayout?, _ name: String) {
         undoManager?.registerUndo(withTarget: self) { s in
             let now = s.issue.layout
             s.issue.layout = before
-            s.canvasSelection = nil
+            s.pruneSelection()
             s.registerUndo(now, name)
             s.scheduleSave()
         }
@@ -550,7 +540,7 @@ final class IssueStore {
         switch inset.kind {
         case .photo: HouseStyle.photoOutline
         case .pullQuote: HouseStyle.pullQuoteRule
-        case .teaser, .extra: 0
+        case .extra: 0
         }
     }
 
@@ -558,6 +548,7 @@ final class IssueStore {
     /// rule is offset by half of it, so the stroke's centre sits on the rule's and the two read as one line.
     func snap(_ r: CGRect, page: Int, excluding: Set<UUID> = [], edges: Edges = .all, move: Bool = true,
               alsoTops: [CGFloat] = [], alsoBottoms: [CGFloat] = [], outline: CGFloat = 0) -> (rect: CGRect, guides: [Guide]) {
+        if snapOff { return (r, []) }                                       // ⌘ held: nothing pulls
         let g = grid
         let threshold = (9 / zoom).clamped(4, 18)
         let top = (issue.layout?.pages[safe: page]?.isFront ?? false) ? HouseStyle.Front.leadTop : HouseStyle.insideTop
@@ -565,6 +556,8 @@ final class IssueStore {
         var tops: [CGFloat] = alsoTops, bottoms: [CGFloat] = alsoBottoms
         // the edges of the live page pull from further away than anything else, so a frame put near a margin lands on it
         var strongTops: [CGFloat] = [top], strongBottoms: [CGFloat] = [HouseStyle.bottom]
+        // the rules around a byline come first: within reach, a frame's edge lands on one whatever else is nearer
+        var ruleTops: [CGFloat] = [], ruleBottoms: [CGFloat] = []
         let strongLefts: [CGFloat] = [HouseStyle.margin], strongRights: [CGFloat] = [HouseStyle.margin + HouseStyle.liveWidth]
         // a picture's top sits a clearance under the line above it: the line grid of the story it lies in
         let picture = (issue.layout?.pages[safe: page]?.insets ?? []).contains { excluding.contains($0.id) && $0.kind != .pullQuote }
@@ -573,14 +566,18 @@ final class IssueStore {
             while y < HouseStyle.bottom { strongTops.append(y); y += pitch }
         }
         if let p = issue.layout?.pages[safe: page] {
+            // a story dragged beside another snaps level with its top first, so the two stories' kickers or
+            // headlines (and then their bylines) line up across the page
+            let draggingStory = p.stories.contains { excluding.contains($0.id) }
             for b in p.stories where !excluding.contains(b.id) {
                 let f = b.frame.rect
                 lefts += [f.minX, f.maxX + HouseStyle.gutter]; rights += [f.maxX, f.minX - HouseStyle.gutter]
-                tops += [f.minY]; bottoms += [f.maxY]
+                if draggingStory { strongTops.append(f.minY) } else { tops += [f.minY] }
+                bottoms += [f.maxY]
                 // the house gap to the story above or below is the place to land: it pulls from further away
                 strongTops.append(f.maxY + HouseStyle.moduleGap); strongBottoms.append(f.minY - HouseStyle.moduleGap)
             }
-            for i in p.insets where !excluding.contains(i.id) && i.kind != .teaser {
+            for i in p.insets where !excluding.contains(i.id) {
                 let f = i.frame.rect
                 lefts += [f.minX, f.maxX + HouseStyle.gutter]; rights += [f.maxX, f.minX - HouseStyle.gutter]
                 tops += [f.minY, f.maxY]; bottoms += [f.maxY, f.minY]
@@ -593,13 +590,14 @@ final class IssueStore {
                 let g = composer.blockGeometry(a, frame: b.frame.rect, columns: b.columns, headlineSize: b.headlineSize, avoid: [],
                                                bylineColumns: b.bylineColumns, bodyTop: aligned[b.id], draw: false)
                 if let by = g.byline {
-                    strongTops += [by.minY - outline / 2, by.maxY - outline / 2]
-                    strongBottoms += [by.minY + outline / 2, by.maxY + outline / 2]
+                    ruleTops += [by.minY - outline / 2, by.maxY - outline / 2]
+                    ruleBottoms += [by.minY + outline / 2, by.maxY + outline / 2]
                 }
                 if outline == 0 || g.byline == nil { strongTops.append(g.bodyTop); strongBottoms.append(g.bodyTop) }
             }
         }
-        func nearest(_ v: CGFloat, _ cands: [CGFloat], _ strong: [CGFloat] = []) -> CGFloat? {
+        func nearest(_ v: CGFloat, _ cands: [CGFloat], _ strong: [CGFloat] = [], rules: [CGFloat] = []) -> CGFloat? {
+            if let r = rules.min(by: { abs($0 - v) < abs($1 - v) }), abs(r - v) < threshold * 2.5 { return r }
             let weak = cands.min { abs($0 - v) < abs($1 - v) }.flatMap { abs($0 - v) < threshold ? $0 : nil }
             let hard = strong.min { abs($0 - v) < abs($1 - v) }.flatMap { abs($0 - v) < threshold * 2.5 ? $0 : nil }
             switch (weak, hard) {
@@ -617,16 +615,19 @@ final class IssueStore {
                 out.origin.x += d
                 guides.append(Guide(axis: .x, at: d == dl ? out.minX : out.maxX))
             }
-            let dt = nearest(r.minY, tops, strongTops).map { $0 - r.minY }, db = nearest(r.maxY, bottoms, strongBottoms).map { $0 - r.maxY }
-            if let d = [dt, db].compactMap({ $0 }).min(by: { abs($0) < abs($1) }) {
+            let dt = nearest(r.minY, tops, strongTops, rules: ruleTops).map { $0 - r.minY }, db = nearest(r.maxY, bottoms, strongBottoms, rules: ruleBottoms).map { $0 - r.maxY }
+            // an edge on a byline rule wins over the other edge's nearer snap
+            let onRule = { (v: CGFloat, rules: [CGFloat]) in rules.contains { abs($0 - v) < threshold * 2.5 } }
+            let preferred: CGFloat? = onRule(r.minY, ruleTops) ? dt : onRule(r.maxY, ruleBottoms) ? db : nil
+            if let d = preferred ?? [dt, db].compactMap({ $0 }).min(by: { abs($0) < abs($1) }) {
                 out.origin.y += d
                 guides.append(Guide(axis: .y, at: d == dt ? out.minY : out.maxY))
             }
         } else {
             if edges.contains(.left), let x = nearest(r.minX, lefts, strongLefts) { out.origin.x = x; out.size.width = r.maxX - x; guides.append(Guide(axis: .x, at: x)) }
             if edges.contains(.right), let x = nearest(r.maxX, rights, strongRights) { out.size.width = x - out.minX; guides.append(Guide(axis: .x, at: x)) }
-            if edges.contains(.top), let y = nearest(r.minY, tops, strongTops) { out.origin.y = y; out.size.height = r.maxY - y; guides.append(Guide(axis: .y, at: y)) }
-            if edges.contains(.bottom), let y = nearest(r.maxY, bottoms, strongBottoms) { out.size.height = y - out.minY; guides.append(Guide(axis: .y, at: y)) }
+            if edges.contains(.top), let y = nearest(r.minY, tops, strongTops, rules: ruleTops) { out.origin.y = y; out.size.height = r.maxY - y; guides.append(Guide(axis: .y, at: y)) }
+            if edges.contains(.bottom), let y = nearest(r.maxY, bottoms, strongBottoms, rules: ruleBottoms) { out.size.height = y - out.minY; guides.append(Guide(axis: .y, at: y)) }
         }
         return (out, guides)
     }
@@ -721,7 +722,7 @@ final class IssueStore {
             w = h * aspect
         }
         let sized = CGRect(x: anchorLeft ? start.minX : start.maxX - w, y: anchorTop ? start.minY : start.maxY - h, width: w, height: h)
-        return (onLineGrid(inset, frame: sized, on: page, anchorBottom: !anchorTop), guides.filter { $0.axis == .x })
+        return (snapOff ? sized : onLineGrid(inset, frame: sized, on: page, anchorBottom: !anchorTop), guides.filter { $0.axis == .x })
     }
 
     /// Pull a frame onto the column grid when it comes close, and keep it on the page.
@@ -772,7 +773,6 @@ final class IssueStore {
               let k = layout.pages[from].insets.firstIndex(where: { $0.id == id }) else { return }
         var inset = layout.pages[from].insets.remove(at: k)
         inset.frame = Box(frame)
-        if inset.kind == .teaser { inset.kind = .photo }
         layout.pages[to].insets.append(inset)
         issue.layout = layout
         focusedPage = to
@@ -936,8 +936,10 @@ final class IssueStore {
 
     /// Where a dragged item would land if let go at `point` (its top-left corner), in page points.
     func frame(for item: DragItem, on page: Int, at point: CGPoint?) -> CGRect? {
-        let key = "\(item.string)|\(page)|\(point.map { "\(Int($0.x / 4))|\(Int($0.y / 4))" } ?? "-")|\(issue.layout?.hashValue ?? 0)"
+        let key = "\(item.string)|\(page)|\(point.map { "\(Int($0.x / 4))|\(Int($0.y / 4))" } ?? "-")|\(issue.layout?.hashValue ?? 0)|\(snapOff)"
         if let c = previewCache, c.key == key { return c.rect }
+        // over a component's frame that takes it, the item fills the frame: the preview is the frame (phase 5)
+        if let point, let t = frameTarget(at: point, on: page, for: item) { previewCache = (key, t.rect); return t.rect }
         let rect: CGRect?
         switch item {
         case .story(let id):
@@ -948,6 +950,8 @@ final class IssueStore {
             rect = article(id).flatMap { quoteFrame(of: $0, on: page, at: point) }
         case .extra(let id):
             rect = extra(id).flatMap { extraFrame($0, on: page, at: point) }
+        case .component(let id, let n):
+            rect = componentFrame(id, version: n, on: page, at: point)
         }
         previewCache = (key, rect)
         return rect
@@ -960,17 +964,21 @@ final class IssueStore {
         case .photo(let a, let p): article(a)?.photos.first { $0.id == p }.map { $0.caption.isEmpty ? "Photo" : String($0.caption.prefix(40)) } ?? "Photo"
         case .quote: "Pull quote"
         case .extra(let id): extra(id).map { $0.title.isEmpty ? $0.kind.rawValue : $0.title } ?? "Item"
+        case .component(let id, let n): catalogComponent(id).map { "\($0.name) v\(n)" } ?? "Component"
         }
     }
 
     /// Put a dragged item on a page, at `point` or where it belongs.
     @discardableResult
     func place(_ item: DragItem, on page: Int, at point: CGPoint? = nil) -> Bool {
-        switch item {
+        // dropped on a component's frame that takes it: the frame (or its linked group) is filled
+        if let point, let t = frameTarget(at: point, on: page, for: item) { fillFrame(item, t); return true }
+        return switch item {
         case .story(let id): addBlock(id, on: page, at: point) != nil
         case .photo(let a, let p): placePhoto(p, of: a, on: page, at: point) != nil
         case .quote(let a): placePullQuote(of: a, on: page, at: point) != nil
         case .extra(let id): placeExtra(id, on: page, at: point) != nil
+        case .component(let id, let n): placeComponent(id, version: n, on: page, at: point) != nil
         }
     }
 
@@ -986,12 +994,14 @@ final class IssueStore {
 
     /// Empty every page so the paper can be built by hand, dragging stories in from the inspector.
     func clearPages() {
+        guard !isEditingTemplate else { return }
         edit("Clear Pages") {
             var l = issue.layout ?? IssueLayout()
             if l.pages.isEmpty { l.columns = HouseStyle.columns(averageCharWidth: HouseStyle.averageCharWidth(of: "")).columns }
-            l.pages = (0..<max(l.pages.count, 4)).map { PageLayout(isFront: $0 == 0) }
+            l.pages = (0..<max(l.pages.count, 4, issue.pagePlan.keptPageCount)).map { PageLayout(isFront: $0 == 0) }
             l.basis = issue.articles.map(\.id)
             issue.layout = l
+            issue.placeTemplateComponents()                        // the template's: the Header on page 1, the Folio on the rest
         }
         canvasSelection = nil
         focusedPage = 0
@@ -1000,7 +1010,7 @@ final class IssueStore {
     func addPage(after i: Int? = nil) {
         guard let l = issue.layout else { return }
         let at = i.map { min($0 + 1, l.pages.count) } ?? l.pages.count
-        edit("Add Page") { issue.layout!.pages.insert(PageLayout(), at: at) }
+        edit("Add Page") { issue.layout!.pages.insert(PageLayout(), at: at); issue.placeRepeaters(onPage: at) }
         focusedPage = at
     }
 
@@ -1009,7 +1019,7 @@ final class IssueStore {
         guard issue.layout?.pages.indices.contains(i) == true else { return }
         edit("Clear Page") {
             issue.layout!.pages[i].stories = []
-            issue.layout!.pages[i].insets.removeAll { $0.kind != .teaser }
+            issue.layout!.pages[i].insets = []
         }
         canvasSelection = nil
     }
@@ -1053,6 +1063,7 @@ final class IssueStore {
         switch what {
         case .block(let id): if let (_, b) = block(id) { parkStory(b.article) }
         case .inset(let id): removeInset(id)
+        case .component(let id): removeComponent(id)
         }
     }
 
@@ -1105,6 +1116,7 @@ final class IssueStore {
         issue.extras.removeAll { $0.id == id }
         if issue.layout != nil {
             for i in issue.layout!.pages.indices { issue.layout!.pages[i].insets.removeAll { $0.extra == id } }
+            dropFills(extra: id)
         }
         // one undo step puts back the ad and everywhere it was placed
         registerExtrasUndo(before, name)
@@ -1117,7 +1129,7 @@ final class IssueStore {
             let now = (s.issue.extras, s.issue.layout)
             s.issue.extras = before.0
             s.issue.layout = before.1
-            s.canvasSelection = nil
+            s.pruneSelection()
             s.registerExtrasUndo(now, name)
             s.scheduleSave()
         }
@@ -1187,7 +1199,7 @@ final class IssueStore {
     /// Pictures that belong with a block: the story's own, lying inside its frame.
     func insets(with block: StoryBlock, on page: Int) -> [Inset] {
         issue.layout?.pages[safe: page]?.insets.filter {
-            $0.article == block.article && $0.kind != .teaser && block.frame.rect.insetBy(dx: -1, dy: -1).intersects($0.frame.rect)
+            $0.article == block.article && block.frame.rect.insetBy(dx: -1, dy: -1).intersects($0.frame.rect)
         } ?? []
     }
 
@@ -1254,7 +1266,7 @@ final class IssueStore {
                     let inset = moved.pages[p].insets[k]
                     let r = inset.frame.rect
                     // the story's own art inside this block, at or below where the body used to start
-                    guard inset.article == new.id, inset.kind != .teaser, r.intersects(f), r.minY >= before.bodyTop - 4 else { continue }
+                    guard inset.article == new.id, r.intersects(f), r.minY >= before.bodyTop - 4 else { continue }
                     var moved_r = r.offsetBy(dx: 0, dy: delta)
                     if moved_r.maxY > HouseStyle.bottom { moved_r.origin.y = max(after.bodyTop, HouseStyle.bottom - r.height) }
                     moved.pages[p].insets[k].frame = Box(moved_r)
@@ -1314,7 +1326,7 @@ final class IssueStore {
         let r = b.frame.rect
         let need = composer.lineCount(a, start: start, continuedFrom: result?.continuedFrom, width: grid.colWidth, fit: fit)
         let avoid = (issue.layout?.pages[safe: page]?.insets ?? []).compactMap { i in
-            i.kind == .teaser ? nil : composer.geometry(i, article(i.article), extra(i.extra)).map { Composer.wrap($0.full) }
+            composer.geometry(i, article(i.article), extra(i.extra)).map { Composer.wrap($0.full) }
         }
         let aligned = issue.layout?.pages[safe: page].flatMap { p in
             composer.alignedBodyTops(p, articles: Dictionary(issue.articles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }),
@@ -1418,7 +1430,7 @@ final class IssueStore {
         var y = HouseStyle.bottom
         guard let p = issue.layout?.pages[safe: page] else { return y }
         let frames = p.stories.filter { !excluding.contains($0.id) }.map(\.frame.rect)
-            + p.insets.filter { !excluding.contains($0.id) && $0.kind != .teaser }.map(\.frame.rect)
+            + p.insets.filter { !excluding.contains($0.id) }.map(\.frame.rect)
         for f in frames where f.minY >= r.minY + 20 && f.maxX > r.minX && f.minX < r.maxX {
             y = min(y, f.minY - HouseStyle.moduleGap)
         }
@@ -1429,7 +1441,7 @@ final class IssueStore {
     func freeSpace(on page: Int) -> CGRect? {
         guard let p = issue.layout?.pages[safe: page] else { return nil }
         let top = p.isFront ? HouseStyle.Front.leadTop : HouseStyle.insideTop
-        let frames = p.stories.map(\.frame.rect) + p.insets.filter { $0.kind != .teaser }.map(\.frame.rect)
+        let frames = p.stories.map(\.frame.rect) + p.insets.map(\.frame.rect)
         let g = grid
         var best: (area: CGFloat, rect: CGRect)?
         for c0 in 0..<g.columns {
@@ -1492,6 +1504,7 @@ final class IssueStore {
     }
 
     func nudge(dx: CGFloat, dy: CGFloat) {
+        if selectionSet.count > 1 { nudgeSet(dx: dx, dy: dy); return }        // several items: Store+MultiSelect.swift
         switch canvasSelection {
         case .block(let id):
             guard let (page, b) = block(id) else { return }
@@ -1507,14 +1520,19 @@ final class IssueStore {
             guard let layout = issue.layout, let page = layout.pages.firstIndex(where: { $0.insets.contains { $0.id == id } }),
                   let i = layout.pages[page].insets.first(where: { $0.id == id }) else { return }
             edit("Move") { setInsetFrame(id, page: page, frame: onPage(i.frame.rect.offsetBy(dx: dx, dy: dy))) }
+        case .component(let id):
+            guard let (page, c) = placedComponent(id) else { return }
+            edit("Move") { setComponentFrame(id, page: page, frame: onPage(c.frame.rect.offsetBy(dx: dx, dy: dy))) }
         case nil: break
         }
     }
 
     func deleteSelection() {
+        if selectionSet.count > 1 { deleteSet(); return }
         switch canvasSelection {
         case .block(let id): removeBlock(id)
         case .inset(let id): removeInset(id)
+        case .component(let id): removeComponent(id)
         case nil: break
         }
     }
@@ -1535,11 +1553,14 @@ final class IssueStore {
         guard let layout = issue.layout else { return out }
         let composed = displayPages
         for (i, p) in layout.pages.enumerated() {
-            for b in p.readingOrder {
+            // a story set in a component's body or whole-story frame runs there too (phase 5): it isn't on hold
+            let inFrames = componentBlocks(on: i)
+            for b in PageLayout.readingOrder(p.stories + inFrames.map(\.block)) {
                 var st = out[b.article] ?? StoryStatus()
                 if st.pages.last != i + 1 { st.pages.append(i + 1) }
-                st.blocks.append((i, b.id))
-                if let r = composed[safe: i]?.blockResults[b.id] {
+                let framed = inFrames.first { $0.block.id == b.id }
+                if framed == nil { st.blocks.append((i, b.id)) }
+                if let r = framed.map({ composed[safe: i]?.componentBlockResults[$0.placed]?[$0.frame] }) ?? composed[safe: i]?.blockResults[b.id] {
                     st.overset = r.oversetLines
                     st.complete = r.end >= r.total
                     st.empty += r.empty
@@ -1551,7 +1572,7 @@ final class IssueStore {
     }
 
     func exportPDF() {
-        guard issue.layout != nil else { return }
+        guard issue.layout != nil, confirmExportWithEmptyFrames("PDF") else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
@@ -1562,7 +1583,7 @@ final class IssueStore {
 
     /// The paper as an IDML package InDesign opens directly, pictures embedded, so one file carries the issue.
     func exportIDML() {
-        guard issue.layout != nil else { return }
+        guard issue.layout != nil, confirmExportWithEmptyFrames("InDesign file") else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "idml") ?? .data]
         panel.title = "Export for InDesign"
@@ -1588,60 +1609,5 @@ final class IssueStore {
         panel.nameFieldStringValue = "issue-\(f.string(from: issue.date)).json"
         guard panel.runModal() == .OK, let url = panel.url, let data = try? Self.encoder().encode(issue) else { return }
         try? data.write(to: url, options: .atomic)
-    }
-
-    /// The issue as one .typeset file another copy of Typeset opens: stories, layout, pictures and ads.
-    func exportTypeset() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [UTType(exportedAs: IssueFile.typeIdentifier)]
-        panel.title = "Export for Typeset"
-        panel.message = "One file with the stories, the layout and every picture, for Typeset on another Mac."
-        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"
-        panel.nameFieldStringValue = "polytechnic-\(f.string(from: issue.date)).\(IssueFile.fileExtension)"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        flushSave()
-        do {
-            let missing = try IssueFile.write(issue, to: url)
-            if !missing.isEmpty {
-                tell("Some pictures weren't found", "These went out without their files: " + missing.joined(separator: ", ") + ".")
-            }
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        } catch {
-            tell("Couldn't write the Typeset file", error)
-        }
-    }
-
-    /// Asks for a .typeset file and opens it.
-    func openTypesetPrompt() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [UTType(exportedAs: IssueFile.typeIdentifier)]
-        panel.title = "Open Typeset File"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        openTypeset(url)
-    }
-
-    /// Opens a .typeset file in place of the issue being worked on, which is kept beside the saved issue first.
-    func openTypeset(_ url: URL) {
-        let alert = NSAlert()
-        alert.messageText = "Open “\(url.deletingPathExtension().lastPathComponent)”?"
-        alert.informativeText = "It replaces the issue you're working on. That issue is kept as a backup in \(Self.supportDir.path)."
-        alert.addButton(withTitle: "Open")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        do {
-            let opened = try IssueFile.read(url, mediaDir: Self.mediaDir)
-            flushSave()
-            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd-HHmmss"
-            try? FileManager.default.copyItem(at: Self.saveURL,
-                                              to: Self.supportDir.appendingPathComponent("issue-before-open-\(f.string(from: Date())).json"))
-            canvasSelection = nil
-            focusedPage = nil
-            issue = opened
-            selection = issue.articles.first?.id
-            undoManager?.removeAllActions()
-            saveNow()
-        } catch {
-            tell("Couldn't open that file", error)
-        }
     }
 }

@@ -38,6 +38,9 @@ enum IDMLExport {
     }
 }
 
+/// A component's frame (`Components.swift`), named apart from the writer's own text-frame record.
+typealias ComponentFrame = Frame
+
 private final class IDMLWriter {
     let issue: Issue
     let pages: [ComposedPage]
@@ -126,7 +129,7 @@ private final class IDMLWriter {
     }
 
     /// The wrap body text keeps around a picture, its caption or a pull quote (`Composer.wrap`).
-    private var pictureWrap: Wrap { Wrap(mode: "BoundingBoxTextWrap", top: 8, left: HouseStyle.gutter, bottom: 10, right: HouseStyle.gutter) }
+    private var pictureWrap: Wrap { Wrap(mode: "BoundingBoxTextWrap", top: Composer.clearAbovePicture, left: HouseStyle.gutter, bottom: Composer.clearBelowPicture, right: HouseStyle.gutter) }
     struct Wrap { var mode: String; var top: CGFloat = 0; var left: CGFloat = 0; var bottom: CGFloat = 0; var right: CGFloat = 0; var side = "BothSides" }
 
     /// The body columns on the page being written, for fitting wraps to Typeset's rules.
@@ -168,8 +171,8 @@ private final class IDMLWriter {
             + rectPath(r.width, r.height) + wrapXML("None") + "</Rectangle>"
     }
 
-    private func line(from a: CGPoint, to b: CGPoint, weight: CGFloat) -> String {
-        "<GraphicLine Self=\"\(id())\" ContentType=\"Unassigned\" \(common) FillColor=\"Swatch/None\" StrokeColor=\"Color/Black\" StrokeWeight=\"\(f(weight))\" "
+    private func line(from a: CGPoint, to b: CGPoint, weight: CGFloat, color: String = "Color/Black") -> String {
+        "<GraphicLine Self=\"\(id())\" ContentType=\"Unassigned\" \(common) FillColor=\"Swatch/None\" StrokeColor=\"\(color)\" StrokeWeight=\"\(f(weight))\" "
             + "AppliedObjectStyle=\"ObjectStyle/$ID/[Normal Graphics Frame]\" ItemTransform=\"1 0 0 1 \(f(a.x - ox)) \(f(a.y - oy))\">"
             + "<Properties><PathGeometry><GeometryPathType PathOpen=\"true\"><PathPointArray>"
             + point(0, 0) + point(b.x - a.x, b.y - a.y)
@@ -188,18 +191,19 @@ private final class IDMLWriter {
         var grid: CGFloat?           // a baseline grid of its own: this increment, starting at the first baseline
         var stroke: CGFloat = 0
         var id: String?
+        var gutter = HouseStyle.gutter   // a component's body frame sets in the component's own gutter
     }
 
     private func textFrame(_ fr: Frame) -> String {
         let r = fr.rect
-        let colW = (r.width - CGFloat(fr.columns - 1) * HouseStyle.gutter) / CGFloat(fr.columns)
+        let colW = (r.width - CGFloat(fr.columns - 1) * fr.gutter) / CGFloat(fr.columns)
         let stroke = fr.stroke > 0
             ? "StrokeWeight=\"\(f(fr.stroke))\" StrokeColor=\"Color/Black\" StrokeAlignment=\"InsideAlignment\""
             : "StrokeWeight=\"0\" StrokeColor=\"Swatch/None\""
         var x = "<TextFrame Self=\"\(fr.id ?? id())\" ParentStory=\"\(fr.story)\" PreviousTextFrame=\"\(fr.prev)\" NextTextFrame=\"\(fr.next)\" ContentType=\"TextType\" "
             + "\(common) FillColor=\"Swatch/None\" \(stroke) AppliedObjectStyle=\"ObjectStyle/$ID/[Normal Text Frame]\" ItemTransform=\"\(at(r))\">"
         x += rectPath(r.width, max(1, r.height))
-        x += "<TextFramePreference TextColumnCount=\"\(fr.columns)\" TextColumnGutter=\"\(f(HouseStyle.gutter))\" TextColumnFixedWidth=\"\(f(colW))\" UseFixedColumnWidth=\"false\" "
+        x += "<TextFramePreference TextColumnCount=\"\(fr.columns)\" TextColumnGutter=\"\(f(fr.gutter))\" TextColumnFixedWidth=\"\(f(colW))\" UseFixedColumnWidth=\"false\" "
             + "FirstBaselineOffset=\"FixedHeight\" MinimumFirstBaselineOffset=\"\(f(fr.firstBaseline))\" VerticalJustification=\"TopAlign\" IgnoreWrap=\"\(fr.ignoreWrap)\">"
             + "<Properties><InsetSpacing type=\"list\">" + String(repeating: "<ListItem type=\"unit\">\(f(fr.inset))</ListItem>", count: 4) + "</InsetSpacing></Properties>"
             + "</TextFramePreference>"
@@ -337,7 +341,7 @@ private final class IDMLWriter {
         let paras = paras.filter { !$0.runs.isEmpty }
         for (i, p) in paras.enumerated() {
             // character attributes (point size) go on every run: InDesign ignores them on the paragraph range
-            let charKeys: Set<String> = ["PointSize"]
+            let charKeys: Set<String> = ["PointSize", "FillColor"]
             let attrs = p.attrs.filter { !charKeys.contains($0.key) }.sorted { $0.key < $1.key }.map { " \($0.key)=\"\(esc($0.value))\"" }.joined()
             let charAttrs = p.attrs.filter { charKeys.contains($0.key) }.sorted { $0.key < $1.key }.map { " \($0.key)=\"\(esc($0.value))\"" }.joined()
             x += "\t\t<ParagraphStyleRange AppliedParagraphStyle=\"ParagraphStyle/\(esc(p.style))\"\(attrs)>\n"
@@ -414,8 +418,16 @@ private final class IDMLWriter {
         let ns = att.string as NSString
         var inserts: [Int: String] = [:]
         var hyphens: Set<Int> = []
+        /// A block's result, a component frame's included (keyed there by placement and frame).
+        func result(_ page: Int, _ id: StoryBlock.ID) -> Composer.BlockResult? {
+            if let r = pages[page].blockResults[id] { return r }
+            for (placed, frames) in pages[page].componentBlockResults {
+                for (frame, r) in frames where Composer.blockID(placed: placed, frame: frame) == id { return r }
+            }
+            return nil
+        }
         for (k, item) in blocks.enumerated() {
-            guard let r = pages[item.page].blockResults[item.block.id] else { continue }
+            guard let r = result(item.page, item.block.id) else { continue }
             hyphens.formUnion(r.hyphens)
             if k > 0, let from = r.continuedFrom, r.start < r.total { inserts[r.start] = "Continued from Page \(from). " }
         }
@@ -462,6 +474,7 @@ private final class IDMLWriter {
             // last line (it is mid-paragraph, as Typeset sets it) and the rest starts in the next frame, indented,
             // with "Continued from Page N.", so the frame break lands where Typeset's block break did
             var attrs = wordSpacing(paraFit)
+            if i == 0 { attrs["FirstLineIndent"] = "0" }          // a story's first paragraph is flush left
             var runs: [Run] = []
             for (lo, hi) in zip(sorted, sorted.dropFirst()) where hi > lo {
                 if let lead = inserts[lo] {
@@ -475,6 +488,7 @@ private final class IDMLWriter {
                         runs = []
                     }
                     attrs["StartParagraph"] = "NextFrame"
+                    attrs["FirstLineIndent"] = nil                  // the rest, after "Continued from", is indented
                     // set as Typeset sets it: the story's tracking and scale, spaces without the word-space change
                     for (k, word) in lead.components(separatedBy: " ").enumerated() {
                         if k > 0 {
@@ -537,8 +551,10 @@ private final class IDMLWriter {
 
     func build() throws {
         var appearances: [Article.ID: [(page: Int, block: StoryBlock)]] = [:]
+        // a story set in a component's body or whole-story frame threads with its blocks, in the composer's order
+        let inFrames = layout.pages.map { composer.componentBlocks(on: $0, issue: issue, pageColumns: layout.columns, articles: articles) }
         for (i, p) in layout.pages.enumerated() {
-            for b in p.readingOrder { appearances[b.article, default: []].append((i, b)) }
+            for b in PageLayout.readingOrder(p.stories + inFrames[i].map(\.block)) { appearances[b.article, default: []].append((i, b)) }
         }
         var frameIDs: [StoryBlock.ID: String] = [:]
         for list in appearances.values { for item in list { frameIDs[item.block.id] = id() } }
@@ -555,19 +571,20 @@ private final class IDMLWriter {
             }
         }
         for (i, page) in layout.pages.enumerated() {
-            spread(index: i, page: page, composed: pages[i], frameIDs: frameIDs, threads: threads, bodyStories: bodyStories, firstPage: firstPage)
+            spread(index: i, page: page, composed: pages[i], inFrames: inFrames[i], frameIDs: frameIDs, threads: threads, bodyStories: bodyStories, firstPage: firstPage)
         }
     }
 
-    private func spread(index i: Int, page: PageLayout, composed cp: ComposedPage, frameIDs: [StoryBlock.ID: String],
+    private func spread(index i: Int, page: PageLayout, composed cp: ComposedPage, inFrames: [Composer.ComponentBlock], frameIDs: [StoryBlock.ID: String],
                         threads: [StoryBlock.ID: (prev: String, next: String)], bodyStories: [Article.ID: String], firstPage: [Article.ID: Int]) {
         let spreadID = id(), pageID = id()
         var under: [String] = []       // fills and rules
         var text: [String] = []        // body and headline frames
         var over: [String] = []        // pictures and the small frames with wraps, above the text they push
 
-        if page.isFront { frontMatter(page, firstPage: firstPage, under: &under, over: &over) }
-        else { folio(number: i + 1, section: cp.section, under: &under, over: &over) }
+        // the page's components (the front's Header, the inside pages' Folio, any other), under the stories, where
+        // the composer draws them too
+        components(page, number: i + 1, section: cp.section, firstPage: firstPage, into: &under)
 
         let obs = composer.obstacles(page, articles: articles)
         let aligned = composer.alignedBodyTops(page, articles: articles, obs)
@@ -576,43 +593,43 @@ private final class IDMLWriter {
             let w = (f.width - CGFloat(b.columns - 1) * HouseStyle.gutter) / CGFloat(b.columns)
             return (0..<b.columns).map { CGRect(x: f.minX + CGFloat($0) * (w + HouseStyle.gutter), y: f.minY, width: w, height: f.height) }
         }
-        for b in page.readingOrder {
+        for b in PageLayout.readingOrder(page.stories + inFrames.map(\.block)) {
             guard let a = articles[b.article], let bodyID = bodyStories[a.id], let frameID = frameIDs[b.id] else { continue }
+            let inside = inFrames.first { $0.block.id == b.id }          // a component's body or whole-story frame
             let frame = b.frame.rect
             let fit = composer.settings[a.id] ?? .neutral
-            let avoid = composer.avoid(for: b, on: page, obs)
-            let g = composer.blockGeometry(a, frame: frame, columns: b.columns, headlineSize: b.headlineSize, avoid: avoid, bylineColumns: b.bylineColumns, bodyTop: aligned[b.id], draw: true)
-            let r = cp.blockResults[b.id]
-            // the kicker: small bold capitals over the headline, with its short rule
+            let avoid = inside.map { composer.avoid(forComponentBlock: $0, obs) } ?? composer.avoid(for: b, on: page, obs)
+            let g = composer.blockGeometry(a, frame: frame, columns: b.columns, headlineSize: b.headlineSize, avoid: avoid, bylineColumns: b.bylineColumns,
+                                           bodyTop: aligned[b.id], draw: true, gutter: inside?.gutter ?? HouseStyle.gutter, bodyOnly: inside?.bodyOnly ?? false)
+            let r = inside.map { cp.componentBlockResults[$0.placed]?[$0.frame] } ?? cp.blockResults[b.id]
+            // the kicker: small bold capitals over the headline (no rule under it)
             if let k = g.kicker, !a.kicker.trimmed.isEmpty {
-                let t = Composer.kicker(a.kicker.trimmed)
-                let w = min(k.width, ceil(t.size().width) + 2)
-                let sid = id()
-                story(sid, [Para(style: "Folio", attrs: ["PointSize": f(HouseStyle.kickerSize)],
-                                 runs: [Run(text: a.kicker.trimmed.uppercased(), tracking: 120, leading: 12)])])
+                let sid = fieldStory(Composer.kicker(a.kicker.trimmed), style: "Folio", attrs: ["PointSize": f(HouseStyle.kickerSize)],
+                                     leading: 12, tracking: 120)
                 text.append(textFrame(Frame(rect: CGRect(x: k.minX, y: k.minY, width: k.width, height: 13), story: sid, firstBaseline: 9.5, ignoreWrap: true)))
-                under.append(line(from: CGPoint(x: k.minX, y: k.minY + 13), to: CGPoint(x: k.minX + w, y: k.minY + 13), weight: 0.5))
             }
             let thread = threads[b.id] ?? ("n", "n")
             // the body: threaded, on its own grid at the story's leading
             let body = CGRect(x: frame.minX, y: g.bodyTop, width: frame.width, height: max(1, frame.maxY - g.bodyTop))
             text.append(textFrame(Frame(rect: body, story: bodyID, prev: thread.prev, next: thread.next, columns: b.columns,
-                                        firstBaseline: bodyBaseline(leading: fit.leading), ignoreWrap: false, grid: fit.leading, id: frameID)))
-            // the headline across the top of the block
-            let head = a.plainHeadline.trimmed
+                                        firstBaseline: bodyBaseline(leading: fit.leading), ignoreWrap: false, grid: fit.leading, id: frameID,
+                                        gutter: inside?.gutter ?? HouseStyle.gutter)))
+            // the headline across the top of the block (a body frame has none)
+            let head = inside?.bodyOnly == true ? "" : a.plainHeadline.trimmed
             let headTop = g.headTop + (g.kicker?.height ?? 0)
             if !head.isEmpty, g.bodyTop - headTop > HouseStyle.headlineGap {
                 let used = g.bodyTop - headTop - HouseStyle.headlineGap
                 let sid = id()
-                story(sid, [Para(style: "Headline", attrs: ["PointSize": f(b.headlineSize)], runs: headlineRuns(a.headline.trimmed, size: b.headlineSize))])
-                let b0 = firstBaseline(Composer.headline("Xg", size: b.headlineSize), width: frame.width)
+                let hs = g.headlineSize > 0 ? g.headlineSize : b.headlineSize   // smaller when a picture is in its way
+                story(sid, [Para(style: "Headline", attrs: ["PointSize": f(hs)], runs: headlineRuns(a.headline.trimmed, size: hs))])
+                let b0 = firstBaseline(Composer.headline("Xg", size: hs), width: frame.width)
                 // body text keeps 8 pt clear above a picture and 10 below; display type only 4. A picture snapped
                 // to the byline rule would catch the headline's frame by that difference, so the headline only
                 // minds wraps when a picture really is in its band, the test Typeset's composer makes
                 let band = CGRect(x: frame.minX, y: headTop, width: frame.width, height: used)
                 let inTheWay = avoid.contains {
                     CGRect(x: $0.minX, y: $0.minY + 8 - Composer.displayClearance, width: $0.width,
-                           height: max(1, $0.height - (8 - Composer.displayClearance) - (10 - Composer.displayClearance))).intersects(band)
+                           height: max(1, $0.height - (Composer.clearAbovePicture - Composer.displayClearance) - (Composer.clearBelowPicture - Composer.displayClearance))).intersects(band)
                 }
                 text.append(textFrame(Frame(rect: CGRect(x: frame.minX, y: headTop, width: frame.width, height: used), story: sid,
                                             firstBaseline: b0, ignoreWrap: !inTheWay)))
@@ -623,10 +640,13 @@ private final class IDMLWriter {
                 let title = drawnBaseline(a.authorTitle.trimmed, face: "MyriadPro-It", size: 10, baseline: 29.1)
                 // the names as Typeset wrapped them, so InDesign breaks the same lines (at "and", not mid-name)
                 let lines = Composer.bylineLines(a.author.trimmed, width: by.width)
-                var paras = lines.enumerated().map { i, l in
-                    Para(style: "Byline", runs: [Run(text: l, leading: i == 0 ? name : HouseStyle.bylineLeading)])
+                var paras = lines.enumerated().flatMap { i, l in
+                    fieldParas(Composer.marked(l, [.font: HouseStyle.font("Raleway-SemiBold", 12)]), style: "Byline",
+                               leading: i == 0 ? name : HouseStyle.bylineLeading)
                 }
-                if !a.authorTitle.trimmed.isEmpty { paras.append(Para(style: "Byline Title", runs: [Run(text: a.authorTitle.trimmed, leading: title - name)])) }
+                if !a.authorTitle.trimmed.isEmpty {
+                    paras += fieldParas(Composer.marked(a.authorTitle.trimmed, [.font: HouseStyle.font("MyriadPro-It", 10)]), style: "Byline Title", leading: title - name)
+                }
                 let sid = id(); story(sid, paras)
                 under.append(line(from: CGPoint(x: by.minX, y: by.minY), to: CGPoint(x: by.maxX, y: by.minY), weight: 0.5))
                 under.append(line(from: CGPoint(x: by.minX, y: by.maxY), to: CGPoint(x: by.maxX, y: by.maxY), weight: 0.5))
@@ -634,7 +654,7 @@ private final class IDMLWriter {
             }
             // the jump line in the last column's last slot; the body jumps over it
             if let r, r.jumped || r.online {
-                let line = r.jumped ? "See \(HouseStyle.jumpWord(a.headline)), Page \(r.jumpTo ?? 0)." : HouseStyle.onlineLine
+                let line = r.jumped ? "See \(a.jumpWord), Page \(r.jumpTo ?? 0)." : HouseStyle.onlineLine
                 let sid = simpleStory("Jump Line", line)
                 let j = g.jump
                 let jr = CGRect(x: j.minX, y: j.minY, width: j.width, height: j.height + 5)
@@ -649,21 +669,18 @@ private final class IDMLWriter {
         for inset in page.insets {
             guard let g = composer.geometry(inset, inset.article.flatMap { articles[$0] }, inset.extra.flatMap { extras[$0] }) else { continue }
             switch inset.kind {
-            case .teaser:
-                let path = inset.article.flatMap { articles[$0] }?.photos.first(where: { $0.id == inset.photo })?.path ?? ""
-                over.append(picture(g.picture, path: path, stroke: 0, fill: true, wrap: nil, focus: inset.focus))
             case .photo:
                 let path = inset.article.flatMap { articles[$0] }?.photos.first(where: { $0.id == inset.photo })?.path ?? ""
                 over.append(picture(g.picture, path: path, stroke: HouseStyle.photoOutline, fill: true, wrap: fitted(pictureWrap, around: g.picture), focus: inset.focus))
                 if let t = g.text, let tr = g.textRect { over.append(caption(t, in: tr)) }
             case .extra:
                 guard let e = inset.extra.flatMap({ extras[$0] }) else { continue }
-                over.append(picture(g.picture, path: e.path, stroke: 0, fill: false, wrap: fitted(pictureWrap, around: g.picture)))
+                over.append(picture(g.picture, path: e.path, stroke: HouseStyle.photoOutline, fill: false, wrap: fitted(pictureWrap, around: g.picture)))
                 if let t = g.text, let tr = g.textRect { over.append(caption(t, in: tr)) }
             case .pullQuote:
                 guard let t = g.text, let tr = g.textRect else { continue }
                 let size: CGFloat = g.picture.width >= 300 ? 20 : 17
-                let sid = simpleStory("Pull Quote", t.string, attrs: ["PointSize": f(size)], leading: size * 1.2)
+                let sid = fieldStory(t, style: "Pull Quote", attrs: ["PointSize": f(size)], leading: size * 1.2)
                 let b0 = firstBaseline(t, width: tr.width) - 2
                 over.append(textFrame(Frame(rect: g.picture, story: sid, firstBaseline: b0, inset: 10, wrap: fitted(pictureWrap, around: g.picture), stroke: HouseStyle.pullQuoteRule)))
             }
@@ -691,9 +708,10 @@ private final class IDMLWriter {
     private func caption(_ t: NSAttributedString, in tr: CGRect) -> String {
         let r = tr.insetBy(dx: 0, dy: -2)
         var runs: [Run] = []
-        t.enumerateAttribute(.font, in: NSRange(location: 0, length: t.length), options: []) { font, range, _ in
-            let name = (font as? NSFont)?.fontName ?? ""
-            let style = name.contains("Bold") ? "Bold" : (name.hasSuffix("-It") ? "Italic" : "Regular")
+        t.enumerateAttributes(in: NSRange(location: 0, length: t.length), options: []) { a, range, _ in
+            let name = (a[.font] as? NSFont)?.fontName ?? ""
+            let style = a[Markup.italicKey] as? Bool == true ? faceStyle(a)
+                : name.contains("Bold") ? "Bold" : (name.hasSuffix("-It") ? "Italic" : "Regular")
             runs.append(Run(text: (t.string as NSString).substring(with: range), fontStyle: style))
         }
         let sid = id()
@@ -716,44 +734,266 @@ private final class IDMLWriter {
         return baseline - font.ascender + lm.lineFragmentRect(forGlyphAt: 0, effectiveRange: nil).minY + lm.location(forGlyphAt: 0).y
     }
 
-    private func label(_ text: String, style: String, baseline nominal: CGFloat, align: Composer.Align, width: CGFloat = 400, fontStyle: String? = nil) -> String {
-        let face = ["Folio": "Raleway-Bold", "Jump Line": "Raleway-Bold"][style] ?? "Raleway-SemiBold"
-        let baseline = drawnBaseline(text, face: face, size: 12, baseline: nominal)
+    private func label(_ text: String, style: String, baseline nominal: CGFloat, align: Composer.Align, width: CGFloat = 400, fontStyle: String? = nil,
+                       face: String? = nil, size: CGFloat = 12, attrs: [String: String] = [:]) -> String {
+        let face = face ?? ["Folio": "Raleway-Bold", "Jump Line": "Raleway-Bold"][style] ?? "Raleway-SemiBold"
+        let baseline = drawnBaseline(text, face: face, size: size, baseline: nominal)
         let x: CGFloat, just: String
         switch align {
         case .left(let l): x = l; just = "LeftAlign"
         case .center(let c): x = c - width / 2; just = "CenterAlign"
         case .right(let r): x = r - width; just = "RightAlign"
         }
-        let sid = simpleStory(style, text, attrs: just == "LeftAlign" ? [:] : ["Justification": just], fontStyle: fontStyle)
-        return textFrame(Frame(rect: CGRect(x: x, y: baseline - 14, width: width, height: 20), story: sid, firstBaseline: 14))
+        let sid = simpleStory(style, text, attrs: (just == "LeftAlign" ? [:] : ["Justification": just]).merging(attrs) { _, new in new }, fontStyle: fontStyle)
+        let rise = max(14, (size * 1.17).rounded(.up))           // 14 and 20 at the house 12 pt, as before
+        return textFrame(Frame(rect: CGRect(x: x, y: baseline - rise, width: width, height: rise + max(6, size / 2)), story: sid, firstBaseline: rise))
     }
 
-    private func frontMatter(_ page: PageLayout, firstPage: [Article.ID: Int], under: inout [String], over: inout [String]) {
-        typealias F = HouseStyle.Front
-        under.append(fillRect(F.teaserBar, color: "Color/C=15 M=100 Y=100 K=0"))
-        let teased = page.teasers.prefix(F.teaserColumns.count).compactMap { articles[$0] }
-        let ts = composer.teaserSetting(teased)
-        for (a, col) in zip(teased, F.teaserColumns) {
-            over.append(label(firstPage[a.id].map { "Page \($0)" } ?? "Inside", style: "Teaser Page", baseline: 62.8, align: .left(col.x + 4.5), width: col.width))
-            let t = Composer.teaser(a.teaserHeadline, size: ts.size, lineHeight: ts.lineHeight)
-            let sid = simpleStory("Teaser", a.teaserHeadline, attrs: ["PointSize": f(ts.size)], leading: ts.size * ts.lineHeight)
-            over.append(textFrame(Frame(rect: CGRect(x: col.x, y: ts.top, width: col.width, height: ts.height), story: sid,
-                                        firstBaseline: firstBaseline(t, width: col.width))))
-        }
-        if let art = Bundle.main.url(forResource: "nameplate", withExtension: "pdf") {
-            under.append(picture(F.nameplate, path: art.path, stroke: 0, fill: false, wrap: nil, stretch: true))
-        }
-        let df = DateFormatter(); df.dateFormat = "MMMM d, yyyy"
-        over.append(label("\(df.string(from: issue.date)) | Vol. \(issue.volume) Ed. \(issue.edition)", style: "Dateline", baseline: F.datelineBaseline, align: .right(F.datelineRight)))
+    // MARK: placed components
+
+    /// The swatch nearest a component's colour: the paper's red, paper white, or black. The template's swatches
+    /// are all a component can use until the component editor (phase 6) brings colours of its own.
+    private func swatch(_ p: Paint) -> String {
+        let red = Paint.red
+        if abs(p.r - red.r) < 0.03, abs(p.g - red.g) < 0.03, abs(p.b - red.b) < 0.03 { return "Color/C=15 M=100 Y=100 K=0" }
+        return 0.2126 * p.r + 0.7152 * p.g + 0.0722 * p.b > 0.5 ? "Color/Paper" : "Color/Black"
     }
 
-    private func folio(number: Int, section: String, under: inout [String], over: inout [String]) {
-        let df = DateFormatter(); df.dateFormat = "EEEE, MMMM d, yyyy"
-        under.append(line(from: CGPoint(x: 40.7, y: 53.3), to: CGPoint(x: 760.7, y: 53.3), weight: 0.5))
-        over.append(label("poly.rpi.edu", style: "Folio", baseline: 48.6, align: .left(40.3), width: 300))
-        over.append(label(df.string(from: issue.date), style: "Folio", baseline: 48.6, align: .center(HouseStyle.page.width / 2)))
-        over.append(label(section.isEmpty ? "\(number)" : "\(section)  •  \(number)", style: "Folio", baseline: 48.6, align: .right(760.7), width: 300))
+    /// A text colour as an override, only where it differs from what the paragraph style already gives.
+    private func colorAttr(_ p: Paint?, styleIsPaper: Bool) -> [String: String] {
+        let s = swatch(p ?? .ink)
+        if s == "Color/Paper" { return styleIsPaper ? [:] : ["FillColor": s] }
+        if s == "Color/Black" { return styleIsPaper ? ["FillColor": "Color/C=0 M=0 Y=0 K=100"] : [:] }
+        return ["FillColor": s]
+    }
+
+    /// The font style InDesign names for a face, telling Raleway's SemiBold from its Bold.
+    private func faceStyle(_ font: NSFont?) -> String? {
+        (font?.fontName ?? "").contains("SemiBold") ? "SemiBold" : fontStyle(font)
+    }
+
+    /// A field run's InDesign style: an *italic* run (Composer.marked) names its face exactly, Raleway's real
+    /// italic for the slant Typeset draws; any other run as before.
+    private func faceStyle(_ attrs: [NSAttributedString.Key: Any]) -> String? {
+        let font = attrs[.font] as? NSFont
+        guard attrs[Markup.italicKey] as? Bool == true, let n = font?.fontName else { return faceStyle(font) }
+        let named = ["MinionPro-Regular": "Regular", "MinionPro-It": "Italic", "MinionPro-Bold": "Bold", "MinionPro-BoldIt": "Bold Italic",
+                     "UtopiaStd-SemiboldSubh": "Semibold Subhead", "UtopiaStd-BoldIt": "Bold Italic",
+                     "MyriadPro-Regular": "Regular", "MyriadPro-It": "Italic",
+                     "Raleway": "Italic", "Raleway-Regular": "Italic", "Raleway-Medium": "Medium Italic",
+                     "Raleway-SemiBold": "SemiBold Italic", "Raleway-Bold": "Bold Italic"]
+        return named[n] ?? "Italic"
+    }
+
+    /// A field's runs, face by face (its *italic* included), one paragraph per line.
+    private func fieldParas(_ t: NSAttributedString, style: String, attrs: [String: String] = [:], leading: CGFloat? = nil,
+                            uppercase: Bool = false, tracking: CGFloat = 0) -> [Para] {
+        var paras: [Para] = []
+        let ns = t.string as NSString
+        for (k, r) in Composer.paragraphRanges(t.string).enumerated() {
+            guard r.length > 0 || k == 0 else { continue }
+            var runs: [Run] = []
+            t.enumerateAttributes(in: r, options: []) { a, range, _ in
+                let s = ns.substring(with: range)
+                runs.append(Run(text: uppercase ? s.uppercased() : s, fontStyle: faceStyle(a), tracking: tracking, leading: leading))
+            }
+            paras.append(Para(style: style, attrs: attrs, runs: runs))
+        }
+        return paras
+    }
+
+    /// A field as a story of its own; its id.
+    private func fieldStory(_ t: NSAttributedString, style: String, attrs: [String: String] = [:], leading: CGFloat? = nil,
+                            uppercase: Bool = false, tracking: CGFloat = 0) -> String {
+        let sid = id()
+        story(sid, fieldParas(t, style: style, attrs: attrs, leading: leading, uppercase: uppercase, tracking: tracking))
+        return sid
+    }
+
+    private func justification(_ a: TextAlign?, _ fallback: String = "LeftAlign") -> [String: String] {
+        switch a { case .left: ["Justification": "LeftAlign"]; case .center: ["Justification": "CenterAlign"]
+        case .right: ["Justification": "RightAlign"]; case nil: ["Justification": fallback] }
+    }
+
+    private func ovalPath(_ w: CGFloat, _ h: CGFloat) -> String {
+        let k: CGFloat = 0.5523, rx = w / 2, ry = h / 2
+        func pt(_ x: CGFloat, _ y: CGFloat, _ lx: CGFloat, _ ly: CGFloat, _ rx2: CGFloat, _ ry2: CGFloat) -> String {
+            "<PathPointType Anchor=\"\(f(x)) \(f(y))\" LeftDirection=\"\(f(lx)) \(f(ly))\" RightDirection=\"\(f(rx2)) \(f(ry2))\" />"
+        }
+        return "<Properties><PathGeometry><GeometryPathType PathOpen=\"false\"><PathPointArray>"
+            + pt(0, ry, 0, ry + k * ry, 0, ry - k * ry)
+            + pt(rx, 0, rx - k * rx, 0, rx + k * rx, 0)
+            + pt(w, ry, w, ry - k * ry, w, ry + k * ry)
+            + pt(rx, h, rx + k * rx, h, rx - k * rx, h)
+            + "</PathPointArray></GeometryPathType></PathGeometry></Properties>"
+    }
+
+    private func shape(_ kind: String, _ r: CGRect, _ s: ShapeElement) -> String {
+        let stroke = s.stroke.map { "StrokeWeight=\"\(f(s.strokeWidth))\" StrokeColor=\"\(swatch($0))\" StrokeAlignment=\"InsideAlignment\"" }
+        let strokeAttrs = s.strokeWidth > 0 ? stroke ?? "StrokeWeight=\"0\" StrokeColor=\"Swatch/None\"" : "StrokeWeight=\"0\" StrokeColor=\"Swatch/None\""
+        return "<\(kind) Self=\"\(id())\" ContentType=\"Unassigned\" StoryTitle=\"$ID/\" \(common) FillColor=\"\(s.fill.map(swatch) ?? "Swatch/None")\" \(strokeAttrs) "
+            + "AppliedObjectStyle=\"ObjectStyle/$ID/[Normal Graphics Frame]\" ItemTransform=\"\(at(r))\">"
+            + (kind == "Oval" ? ovalPath(r.width, r.height) : rectPath(r.width, r.height)) + wrapXML("None") + "</\(kind)>"
+    }
+
+    /// A component's embedded art, written out once so it can be placed (and embedded or linked) like a picture.
+    private var artFiles: [ArtElement.ID: String] = [:]
+    private func artFile(_ a: ArtElement) -> String? {
+        if let p = artFiles[a.id] { return p }
+        let isPDF = a.data.starts(with: Array("%PDF".utf8))
+        var name = (a.name as NSString).lastPathComponent
+        if name.isEmpty { name = "art" }
+        let ext = (name as NSString).pathExtension.lowercased()
+        if isPDF, ext != "pdf" { name = (name as NSString).deletingPathExtension + ".pdf" }
+        else if !isPDF, ext.isEmpty { name += ".img" }                               // read by NSImage and converted on the way out
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Typeset-IDML-art").appendingPathComponent(a.id.uuidString)
+        let url = dir.appendingPathComponent(name)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try a.data.write(to: url, options: .atomic)
+        } catch { return nil }
+        artFiles[a.id] = url.path
+        return url.path
+    }
+
+    /// A short piece of display type in a box, set from its top as the composer sets it: its runs keep their faces.
+    private func displayText(_ t: NSAttributedString, style: String, attrs: [String: String], in r: CGRect, leading: CGFloat? = nil,
+                             inset: CGFloat = 0, stroke: CGFloat = 0, uppercase: Bool = false, tracking: CGFloat = 0) -> String {
+        // its faces run by run (an italic title in a headline, a bold credit in a caption, *italic* in any field)
+        let sid = id()
+        story(sid, fieldParas(t, style: style, attrs: attrs, leading: leading, uppercase: uppercase, tracking: tracking))
+        return textFrame(Frame(rect: r, story: sid, firstBaseline: firstBaseline(t, width: max(1, r.width - 2 * inset)) + inset, inset: inset, stroke: stroke))
+    }
+
+    /// Writes each placed component on the page element by element, in the order the composer draws them: its
+    /// shapes, lines, preset text and art, and its frames as filled (issue fields for this page, teaser headlines
+    /// set as a group, pictures with their crop). Body and whole-story frames aren't written yet: they need
+    /// threading into their stories (repro/notes/parked-bugs.md (kept locally, not in git)).
+    private func components(_ page: PageLayout, number: Int, section: String, firstPage: [Article.ID: Int], into group: inout [String]) {
+        for p in page.components {
+            guard let rc = ResolvedComponent(p, in: issue, pageColumns: layout.columns) else { continue }
+            let teasers = rc.version.frames.contains { $0.type == .teaserHeadline } ? composer.teaserSetting(of: rc, articles: articles) : nil
+            var out: [String] = []                   // the component's items, written as one group
+            defer { if !out.isEmpty { group.append(groupXML(out, name: componentName(p))) } }
+            for e in rc.version.elements {
+                switch e {
+                case .line(let l):
+                    out.append(line(from: rc.point(l.from), to: rc.point(l.to), weight: l.width, color: swatch(l.color)))
+                case .rect(let s):
+                    out.append(shape("Rectangle", rc.rect(s.box), s))
+                case .ellipse(let s):
+                    out.append(shape("Oval", rc.rect(s.box), s))
+                case .text(let t):
+                    let r = rc.rect(t.box)
+                    let font = HouseStyle.font(t.face, t.size)
+                    var attrs = justification(t.alignment).merging(colorAttr(t.color, styleIsPaper: false)) { _, new in new }
+                    if t.size != 12 { attrs["PointSize"] = f(t.size) }
+                    let sid = simpleStory("Folio", t.text, attrs: attrs, fontStyle: faceStyle(font) ?? "Regular")
+                    out.append(textFrame(Frame(rect: r, story: sid, firstBaseline: firstBaseline(t.attributed, width: r.width))))
+                case .art(let a):
+                    if let path = artFile(a) { out.append(picture(rc.rect(a.box), path: path, stroke: 0, fill: false, wrap: nil, stretch: true)) }
+                case .frame(let cf):
+                    if let x = componentFrame(cf, of: rc, number: number, section: section, firstPage: firstPage, teasers: teasers) { out.append(x) }
+                }
+            }
+        }
+    }
+
+    /// A placed component's items as one InDesign group, named as its selection box reads ("Header v1"), so it
+    /// moves as one piece. The items keep their page coordinates: the group adds no transform of its own.
+    private func groupXML(_ items: [String], name: String) -> String {
+        "<Group Self=\"\(id())\" ItemTransform=\"1 0 0 1 0 0\" Visible=\"true\" Name=\"\(xmlEscape(name))\" ItemLayer=\"ucc\" Locked=\"false\" LocalDisplaySetting=\"Default\">"
+            + items.joined() + "</Group>"
+    }
+
+    private func componentName(_ p: PlacedComponent) -> String {
+        let n = issue.componentName(p.component) ?? "Component"
+        return p.custom != nil ? "\(n) custom" : "\(n) v\(p.version)"
+    }
+
+    private func xmlEscape(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
+    private func componentFrame(_ cf: ComponentFrame, of rc: ResolvedComponent, number: Int, section: String,
+                                firstPage: [Article.ID: Int], teasers: Composer.TeaserSetting?) -> String? {
+        let r = rc.rect(cf.box)
+        let fill = rc.placed.fill(for: cf)
+        let article = fill?.article.flatMap { articles[$0] }
+        let photo = article.flatMap { a in a.photos.first { $0.id == fill?.photo } ?? a.photos.first }
+        /// One line of type on the frame's first baseline, as the composer's issue fields are drawn.
+        func field(_ text: String, style: String, styleIsPaper: Bool) -> String {
+            let face = cf.face ?? ComponentFrame.fieldFace, size = cf.size ?? 12
+            let align: Composer.Align
+            switch cf.alignment ?? .left { case .left: align = .left(r.minX); case .center: align = .center(r.midX); case .right: align = .right(r.maxX) }
+            var attrs = justification(cf.alignment).merging(colorAttr(cf.color, styleIsPaper: styleIsPaper)) { _, new in new }
+            if size != 12 { attrs["PointSize"] = f(size) }
+            return label(text, style: style, baseline: r.minY + HouseStyle.font(face, size).ascender, align: align, width: r.width,
+                         fontStyle: faceStyle(HouseStyle.font(face, size)), face: face, size: size, attrs: attrs)
+        }
+        func color(_ paper: Bool = false) -> [String: String] { cf.color.map { colorAttr($0, styleIsPaper: paper) } ?? [:] }
+        switch cf.type {
+        case .pageNumber, .volume, .edition, .desk, .date:
+            let text = Composer.fieldText(cf, issue: issue, number: number, section: section)
+            guard !text.isEmpty else { return nil }
+            // the dateline's face and white on the bar are the Dateline style's; the folio's bold black the Folio's
+            let dateline = (cf.face ?? ComponentFrame.fieldFace) == "Raleway-SemiBold"
+            return field(text, style: dateline ? "Dateline" : "Folio", styleIsPaper: dateline)
+        case .teaserPage:
+            guard let a = article else { return nil }
+            return field(firstPage[a.id].map { "Page \($0)" } ?? "Inside", style: "Teaser Page", styleIsPaper: true)
+        case .teaserHeadline:
+            guard let a = article, let t = teasers else { return nil }
+            let attrs = ["PointSize": f(t.size)].merging(cf.alignment.map { justification($0) } ?? [:]) { _, new in new }.merging(color()) { _, new in new }
+            let sid = fieldStory(Composer.teaser(a.teaserHeadline, size: t.size, lineHeight: t.lineHeight), style: "Teaser", attrs: attrs, leading: t.size * t.lineHeight)
+            return textFrame(Frame(rect: CGRect(x: r.minX, y: r.minY + t.drop, width: r.width, height: t.height), story: sid,
+                                   firstBaseline: firstBaseline(Composer.teaser(a.teaserHeadline, size: t.size, lineHeight: t.lineHeight), width: r.width)))
+        case .image:
+            if let e = fill?.extra.flatMap({ extras[$0] }) {        // an ad or graphic in an image frame crops like a photo
+                return picture(r, path: e.path, stroke: HouseStyle.photoOutline, fill: true, wrap: nil, focus: fill?.focus ?? CGPoint(x: 0.5, y: 0.5))
+            }
+            guard let ph = photo else { return nil }
+            return picture(r, path: ph.path, stroke: HouseStyle.photoOutline, fill: true, wrap: nil, focus: fill?.focus ?? CGPoint(x: 0.5, y: 0.5))
+        case .ad:
+            guard let e = fill?.extra.flatMap({ extras[$0] }) else { return nil }
+            return picture(Composer.fitted(composer.image(e.path)?.size, in: r), path: e.path, stroke: HouseStyle.photoOutline, fill: false, wrap: nil)
+        case .headline:
+            guard let a = article, !a.plainHeadline.trimmed.isEmpty else { return nil }
+            let size = cf.size ?? HouseStyle.headlineSize(columns: rc.columnsSpanned(by: cf.box))
+            let attrs = ["PointSize": f(size)].merging(cf.alignment.map { justification($0) } ?? [:]) { _, new in new }.merging(color()) { _, new in new }
+            let sid = id()
+            story(sid, [Para(style: "Headline", attrs: attrs, runs: headlineRuns(a.headline.trimmed, size: size))])
+            return textFrame(Frame(rect: r, story: sid, firstBaseline: firstBaseline(Composer.headline(markup: a.headline.trimmed, size: size), width: r.width)))
+        case .kicker:
+            guard let a = article, !a.kicker.trimmed.isEmpty else { return nil }
+            return displayText(Composer.kicker(a.kicker.trimmed), style: "Folio", attrs: ["PointSize": f(HouseStyle.kickerSize)].merging(justification(cf.alignment)) { _, new in new }.merging(color()) { _, new in new },
+                               in: r, leading: 12, uppercase: true, tracking: 120)
+        case .author:
+            guard let a = article, !a.author.trimmed.isEmpty else { return nil }
+            let lines = Composer.bylineLines(a.author.trimmed, width: r.width).joined(separator: "\n")
+            let s = Composer.marked(lines, [.font: HouseStyle.font("Raleway-SemiBold", cf.size ?? 12)])
+            var attrs = justification(cf.alignment).merging(color()) { _, new in new }
+            if let z = cf.size { attrs["PointSize"] = f(z) }
+            return displayText(s, style: "Byline", attrs: attrs, in: r, leading: HouseStyle.bylineLeading)
+        case .authorTitle:
+            guard let a = article, !a.authorTitle.trimmed.isEmpty else { return nil }
+            let s = Composer.marked(a.authorTitle.trimmed, [.font: HouseStyle.font("MyriadPro-It", cf.size ?? 10)])
+            var attrs = justification(cf.alignment).merging(color()) { _, new in new }
+            if let z = cf.size { attrs["PointSize"] = f(z) }
+            return displayText(s, style: "Byline Title", attrs: attrs, in: r)
+        case .caption, .credit:
+            guard let ph = photo, let c = Composer.caption(cf.type == .caption ? ph : Photo(path: "", caption: "", credit: ph.credit), width: r.width) else { return nil }
+            return displayText(c, style: "Caption", attrs: justification(cf.alignment).merging(color()) { _, new in new }, in: r)
+        case .pullQuote:
+            guard let a = article, !a.pullQuote.trimmed.isEmpty else { return nil }
+            let t = Composer.pullQuote(a.pullQuote.trimmed, width: r.width)
+            let size = (t.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize ?? 17
+            return displayText(t, style: "Pull Quote", attrs: ["PointSize": f(size)].merging(cf.alignment.map { justification($0) } ?? [:]) { _, new in new }.merging(color()) { _, new in new },
+                               in: r, leading: size * 1.2, inset: 10, stroke: HouseStyle.pullQuoteRule)
+        case .body, .wholeStory:
+            return nil                                               // not yet: see repro/notes/parked-bugs.md (kept locally, not in git)
+        }
     }
 
     // MARK: the package

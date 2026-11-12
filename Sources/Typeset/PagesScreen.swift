@@ -28,9 +28,13 @@ struct PagesScreen: View {
             }
         }
         .inspector(isPresented: $store.showInspector) {
-            LayoutInspector(pages: pages)
-                .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
+            Group {
+                if let ip = store.inPlace { InPlaceInspector(edit: ip) } else { LayoutInspector(pages: pages) }
+            }
+            .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
         }
+        .onDisappear { store.leaveInPlace() }               // another step, or another issue: the edits are kept
+        .onChange(of: store.issue.layout) { _, _ in store.followInPlace() }   // a menu command moved or removed it
         .onAppear { store.undoManager = undoManager }
         .onChange(of: undoManager) { _, u in store.undoManager = u }
     }
@@ -66,6 +70,7 @@ struct PageNavigator: View {
                 .padding(.vertical, 6)
                 .tag(i)
                 .contextMenu {
+                    if store.isEditingTemplate { TemplatePageMenu(index: i, count: pages.count) } else {
                     if !pages[i].isFront { Button("Shuffle Page") { store.shufflePage(i) } }
                     if !pages[i].holes.isEmpty { Button("Fill Holes") { store.fillHoles(on: i) } }
                     Button("Add Page After") { store.addPage(after: i) }
@@ -74,8 +79,12 @@ struct PageNavigator: View {
                     if !pages[i].isFront, pages.count > 1 {
                         Button("Remove Page", role: .destructive) { store.removePage(i) }
                     }
+                    }
                 }
             }
+            .onMove(perform: store.isEditingTemplate ? { from, to in
+                if let f = from.first { store.movePage(f, to: f < to ? to - 1 : to) }      // the template editor reorders pages
+            } : nil)
         }
         .listStyle(.sidebar)
     }
@@ -83,24 +92,11 @@ struct PageNavigator: View {
 
 // MARK: - Canvas
 
-/// A move in progress: what's being dragged, from which page, and where everything started.
-struct CanvasDrag: Equatable {
-    var id: UUID
-    var page: Int
-    var start: CGRect
-    var insetStarts: [Inset.ID: CGRect] = [:]
-}
-
-struct PageFrameKey: PreferenceKey {
-    static let defaultValue: [Int: CGRect] = [:]
-    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) { value.merge(nextValue()) { $1 } }
-}
-
 struct PageCanvas: View {
     @Environment(IssueStore.self) private var store
     let pages: [ComposedPage]
-    @State private var pageFrames: [Int: CGRect] = [:]
-    @State private var drag: CanvasDrag?
+    /// What the pages' pointer views share (the hovered item, the page views); no drag state: that's the store's.
+    @State private var pointerUI = CanvasPointerUI()
     @State private var pinchBase: CGFloat?
     @FocusState private var focused: Bool
 
@@ -110,9 +106,9 @@ struct PageCanvas: View {
                 ScrollView([.horizontal, .vertical]) {
                     VStack(spacing: 34) {
                         ForEach(pages.indices, id: \.self) { i in
-                            PageCard(index: i, page: pages[i], pageFrames: pageFrames, drag: $drag)
+                            PageCard(index: i, page: pages[i])
                                 .id(i)
-                                .zIndex(drag?.page == i ? 1 : 0)
+                                .zIndex(store.pointer.isDragging && store.pointer.page == i ? 1 : 0)
                         }
                         Button { store.addPage() } label: {
                             Label("Add Page", systemImage: "plus")
@@ -124,14 +120,14 @@ struct PageCanvas: View {
                     }
                     .padding(.vertical, 36)
                     .padding(.horizontal, 40)
-                    .onPreferenceChange(PageFrameKey.self) { pageFrames = $0 }
                     .frame(minWidth: geo.size.width)
                 }
-                .coordinateSpace(name: "canvas")          // frames and drags are measured against the viewport
-                .onAppear { store.canvasViewport = geo.size }
+                .onAppear { store.canvasViewport = geo.size; pointerUI.canvasMaxX = geo.frame(in: .global).maxX }
                 .onChange(of: geo.size) { _, n in store.canvasViewport = n }
+                .onChange(of: geo.frame(in: .global).maxX) { _, x in pointerUI.canvasMaxX = x }
                 .onChange(of: store.focusedPage) { _, p in
-                    guard let p, drag == nil else { return }
+                    // a click or a drop on a page makes it the focused page, but the canvas stays put (IB-2)
+                    guard let p, !store.pointer.isActive, pointerUI.shouldScroll(to: p) else { return }
                     withAnimation(.snappy) { proxy.scrollTo(p, anchor: .top) }
                 }
                 .onAppear {
@@ -143,7 +139,15 @@ struct PageCanvas: View {
         .focusable()
         .focused($focused)
         .focusEffectDisabled()
-        .onChange(of: store.canvasSelection) { _, sel in if sel != nil { focused = true } }    // Delete and the arrow keys act on the selection
+        .onChange(of: store.canvasSelection) { _, sel in
+            if sel != nil { focused = true }                // Delete and the arrow keys act on the selection
+            pointerUI.refresh(store)
+        }
+        // the pointer may be still while what's under it moves: a nudge, a zoom, an undo (IB-8)
+        // a zoom moves the page under a still mouse: read where the mouse is once the pages are laid out again
+        .onChange(of: store.zoom) { _, _ in DispatchQueue.main.async { pointerUI.rehoverAtMouse() } }
+        .onChange(of: store.issue.layout) { _, _ in if !store.pointer.isActive { pointerUI.refresh(store) } }
+        .environment(pointerUI)
         .simultaneousGesture(
             MagnifyGesture()
                 .onChanged { v in
@@ -154,7 +158,10 @@ struct PageCanvas: View {
                 .onEnded { _ in pinchBase = nil }
         )
         .onDeleteCommand { store.deleteSelection() }
-        .onExitCommand { store.canvasSelection = nil }
+        .onExitCommand {
+            // Escape mid-gesture drops it where it is; otherwise it clears the selection
+            if store.pointer.isActive { store.pointerCancelled() } else if store.inPlace != nil { store.leaveInPlace() } else { store.select([]) }
+        }
         .onMoveCommand { dir in
             let step: CGFloat = NSEvent.modifierFlags.contains(.shift) ? 10 : 1
             switch dir {
@@ -166,7 +173,7 @@ struct PageCanvas: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if store.layoutIsStale { StaleBanner() }
+            if let ip = store.inPlace { InPlaceBar(edit: ip) } else if store.layoutIsStale { StaleBanner() }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { CanvasStatusBar(pages: pages) }
     }
@@ -241,34 +248,43 @@ struct PageCard: View {
     @Environment(IssueStore.self) private var store
     let index: Int
     let page: ComposedPage
-    let pageFrames: [Int: CGRect]
-    @Binding var drag: CanvasDrag?
 
     var body: some View {
         let z = store.zoom
+        let pad = CanvasHitTest.reach
+        let shapes = Dictionary(store.hitItems(on: index).map { ($0.id, $0.shape) }, uniquingKeysWith: { a, _ in a })
         let size = CGSize(width: HouseStyle.page.width * z, height: HouseStyle.page.height * z)
         let layout = store.issue.layout?.pages[safe: index]
         VStack(spacing: 10) {
             ZStack(alignment: .topLeading) {
+                // while a component is edited in place, the paper is greyscale and faded (phase 7)
                 PageRenderView(page: page, guides: store.showGuides, markers: true)
                     .frame(width: size.width, height: size.height)
+                    .grayscale(store.inPlace != nil ? 1 : 0)
+                    .opacity(store.inPlace != nil ? 0.45 : 1)
                     .shadow(color: .black.opacity(0.25), radius: 10, y: 4)
-                    .onTapGesture {
-                        store.canvasSelection = nil
-                        store.focusedPage = index
-                    }
+                // right-clicks fall through the pointer view to here; the menu is for what the hit test finds
+                if store.inPlace == nil { PageMenuArea(index: index, size: size) }
+                // the handles only draw: the page's pointer view takes every press and asks the hit test
                 ForEach(layout?.stories ?? []) { block in
-                    BlockHandle(pageIndex: index, block: block, result: page.blockResults[block.id], pageFrames: pageFrames, drag: $drag)
-                        .zIndex(store.selectedBlock == block.id ? 1 : 0)       // its grab band wins over neighbours
+                    BlockHandle(pageIndex: index, block: block, result: page.blockResults[block.id])
+                }
+                ForEach(layout?.components ?? []) { c in
+                    ComponentHandle(pageIndex: index, placed: c, frame: page.componentFrames[c.id] ?? c.frame.rect)
+                        .zIndex(1)                                            // over the stories, under the pictures, as the hit test has it
                 }
                 ForEach(layout?.insets ?? []) { inset in
                     if let full = page.insetFrames[inset.id], let picture = page.pictureFrames[inset.id] {
-                        InsetHandle(pageIndex: index, inset: inset, full: full, picture: picture, pageFrames: pageFrames, drag: $drag)
+                        InsetHandle(pageIndex: index, inset: inset, full: shapes[inset.id] ?? full, picture: picture)
                             .zIndex(2)                                            // pictures always sit over the blocks they're in
                     }
                 }
-                if store.dropTarget == index, let p = store.dropPreview, let item = store.inspectorDrag {
-                    DropPreview(rect: p, zoom: z, label: store.name(of: item)).zIndex(3)
+                HoverOutline(index: index).zIndex(2.5)
+                MultiSelectionOverlay(index: index).zIndex(2.6)
+                if store.dropTarget == index, let p = store.dropPreview {
+                    // from the inspector, or an item carried here from another page: the same dashed preview
+                    let label = store.inspectorDrag.map { store.name(of: $0) } ?? store.pointer.item.map { store.name(of: $0) } ?? ""
+                    DropPreview(rect: p, zoom: z, label: label).zIndex(3)
                 }
                 if let fb = store.fitBand, fb.page == index {
                     FitBandOverlay(band: fb.band, house: fb.house, zoom: z).zIndex(3)
@@ -276,14 +292,18 @@ struct PageCard: View {
                 if let g = store.activeGuides, g.page == index {
                     GuideOverlay(guides: g.guides, zoom: z).zIndex(3)
                 }
-                PageDropTarget(index: index)
-                    .frame(width: size.width, height: size.height)
-                    .zIndex(4)                                                    // on top, but only hit while a drag is in flight
+                PageDropTarget(index: index, pad: pad)
+                    .frame(width: size.width + 2 * pad, height: size.height + 2 * pad)
+                    .offset(x: -pad, y: -pad)
+                    .zIndex(4)                                                    // on top: every left press on the page is its
+                if let ip = store.inPlace, store.placedComponent(ip.placed)?.page == index {
+                    // the in-place editor: the component in full colour, taking every press on this page
+                    InPlaceLayer(editor: ip.editor, zoom: z)
+                        .frame(width: size.width, height: size.height)
+                        .zIndex(5)
+                }
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
-            .background(GeometryReader { g in
-                Color.clear.preference(key: PageFrameKey.self, value: [index: g.frame(in: .named("canvas"))])
-            })
             .overlay {
                 if store.dropTarget == index {
                     Rectangle().strokeBorder(Color(nsColor: .controlAccentColor), lineWidth: 2).allowsHitTesting(false)
@@ -358,25 +378,6 @@ struct PageCard: View {
     }
 }
 
-/// Where a dragged frame goes: ⇧ holds it to one axis, ⌘ turns snapping off.
-enum DragMath {
-    /// Whether a drag has left the canvas for the inspector: well past the canvas's right edge, and over no page.
-    /// Anywhere on a page, or near one, is still the canvas.
-    static func outside(_ p: CGPoint, store: IssueStore, pages: [Int: CGRect]) -> Bool {
-        guard store.showInspector, p.x > store.canvasViewport.width + 24 else { return false }
-        return !pages.values.contains { $0.insetBy(dx: -60, dy: -60).contains(p) }
-    }
-
-    static func place(_ start: CGRect, _ t: CGSize, zoom z: CGFloat, store: IssueStore, page: Int, excluding: Set<UUID>, outline: CGFloat = 0) -> (rect: CGRect, guides: [Guide]) {
-        var dx = t.width / z, dy = t.height / z
-        let mods = NSEvent.modifierFlags
-        if mods.contains(.shift) { if abs(dx) > abs(dy) { dy = 0 } else { dx = 0 } }
-        let r = start.offsetBy(dx: dx, dy: dy)
-        if mods.contains(.command) { return (r, []) }
-        return store.snap(r, page: page, excluding: excluding, outline: outline)
-    }
-}
-
 /// While a block's edge is pulled: the band where it can land and the story still sets comfortably, and the line
 /// where it would be set at house style (the edge snaps there).
 struct FitBandOverlay: View {
@@ -428,20 +429,18 @@ struct GuideOverlay: View {
 
 // MARK: - Story blocks
 
-/// The handle over a story block: click to select, drag to move (its pictures come along), pull anywhere along an
-/// edge to resize, double-click to fit it to its text. Carry it onto another page to move the story there.
+/// What's drawn over a story block: its outline and label when it's selected or being dragged, the edge the pointer
+/// has hold of, the corner dots and the byline grip. It takes no clicks: the page's pointer view does, through
+/// `CanvasHitTest` and the store's pointer state machine (click to select, drag to move with its pictures, pull an
+/// edge to resize, double-click to fit, carry onto another page).
 struct BlockHandle: View {
     @Environment(IssueStore.self) private var store
     let pageIndex: Int
     let block: StoryBlock
     let result: Composer.BlockResult?
-    let pageFrames: [Int: CGRect]
-    @Binding var drag: CanvasDrag?
-    @State private var hovering = false
-    @State private var resize: (zone: ResizeZone, start: CGRect, fitHeight: CGFloat?)?
 
     /// How far either side of an edge the pointer can be and still have hold of it, in screen points.
-    static let reach: CGFloat = 8
+    static let reach: CGFloat = CanvasHitTest.reach
 
     var body: some View {
         let z = store.zoom
@@ -449,28 +448,32 @@ struct BlockHandle: View {
         let pad = Self.reach
         let size = CGSize(width: f.width * z, height: f.height * z)
         let selected = store.selectedBlock == block.id
-        let dragging = drag?.id == block.id
+        let pointer = store.pointer
+        let mine = pointer.item == .block(block.id)
+        let dragging = mine && pointer.isDragging
         let active = selected || dragging
         let accent = Color(nsColor: .controlAccentColor)
-        let zone = selected && drag == nil ? store.hoverZone : nil
+        // the edge in hand: the one being pulled or pressed, else the one the pointer is over
+        let zone: ResizeZone? = mine && (pointer.phase == .resizing || pointer.phase == .pressed) ? pointer.hit?.edge
+            : selected && !pointer.isActive ? store.hoverZone : nil
         ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(accent.opacity(dragging ? 0.06 : 0))
                 .padding(pad)
             Rectangle()
                 .strokeBorder(accent.opacity(active ? 1 : 0.55), lineWidth: active ? 1.5 : 1)
-                .opacity(active || hovering ? 1 : 0)
+                .opacity(active ? 1 : 0)
                 .padding(pad)
             if active {
                 statusLabel.offset(x: pad, y: pad - 22)
             }
             if selected, !dragging {
-                if let live = resize?.zone ?? zone {
+                if let live = zone {
                     EdgeHighlight(zone: live, size: size).padding(pad)
                 }
                 if let by = result?.byline, block.columns > 1 {
-                    BylineWidthHandle(block: block, pageIndex: pageIndex, byline: by)
-                        .offset(x: pad + (by.maxX - f.minX) * z, y: pad + (by.midY - f.minY) * z)
+                    // centred on the byline's right edge, where the hit test puts it
+                    bylineGrip.position(x: pad + (by.maxX - f.minX) * z, y: pad + (by.midY - f.minY) * z)
                 }
                 ForEach(ResizeZone.allCases, id: \.self) { c in
                     handleDot.position(x: pad + c.unit.x * size.width, y: pad + c.unit.y * size.height)
@@ -478,49 +481,17 @@ struct BlockHandle: View {
             }
         }
         .frame(width: size.width + 2 * pad, height: size.height + 2 * pad, alignment: .topLeading)
-        .contentShape(Rectangle().inset(by: selected && (zone != nil || resize != nil) ? 0 : pad))      // the band outside the edge is live only over an edge zone
         .offset(x: f.minX * z - pad, y: f.minY * z - pad)
-        .onHover { hovering = $0 }                        // the page view tracks the pointer and sets the cursor
-        .onTapGesture(count: 2) { store.fitBlock(block.id) }
-        .onTapGesture { store.canvasSelection = .block(block.id); store.focusedPage = pageIndex }
-        .gesture(dragGesture)
-        .contextMenu { menu }
-        .help(result.map { r in r.oversetLines > 0 ? "\(r.oversetLines) lines are read online" : "\(r.empty) empty lines" } ?? "")
+        .allowsHitTesting(false)
     }
 
-
     /// The grip on the byline's right edge: drag it across the block's columns to widen a long shared byline.
-    struct BylineWidthHandle: View {
-        @Environment(IssueStore.self) private var store
-        let block: StoryBlock
-        let pageIndex: Int
-        let byline: CGRect
-        @State private var startColumns: Int?
-
-        var body: some View {
-            Capsule()
-                .fill(.white)
-                .overlay(Capsule().strokeBorder(Color(nsColor: .controlAccentColor), lineWidth: 1.5))
-                .frame(width: 9, height: 22)
-                .shadow(color: .black.opacity(0.25), radius: 1)
-                .contentShape(Rectangle().inset(by: -10))
-                .onHover { if $0 { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() } }
-                .help("Byline width: drag across the columns")
-                .gesture(
-                    DragGesture(minimumDistance: 1, coordinateSpace: .named("canvas"))
-                        .onChanged { v in
-                            if startColumns == nil { startColumns = block.bylineColumns; store.beginEdit() }
-                            let g = store.grid
-                            let w = byline.width + v.translation.width / store.zoom
-                            let n = Int(((w + HouseStyle.gutter) / (g.colWidth + HouseStyle.gutter)).rounded()).clamped(1, block.columns)
-                            if n != block.bylineColumns, let (p, _) = store.block(block.id),
-                               let k = store.issue.layout?.pages[p].stories.firstIndex(where: { $0.id == block.id }) {
-                                store.issue.layout!.pages[p].stories[k].bylineColumns = n
-                            }
-                        }
-                        .onEnded { _ in startColumns = nil; store.endEdit("Byline Width") }
-                )
-        }
+    private var bylineGrip: some View {
+        Capsule()
+            .fill(.white)
+            .overlay(Capsule().strokeBorder(Color(nsColor: .controlAccentColor), lineWidth: 1.5))
+            .frame(width: 9, height: 22)
+            .shadow(color: .black.opacity(0.25), radius: 1)
     }
 
     private var handleDot: some View {
@@ -529,7 +500,6 @@ struct BlockHandle: View {
             .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(Color(nsColor: .controlAccentColor), lineWidth: 1.5))
             .frame(width: 9, height: 9)
             .shadow(color: .black.opacity(0.25), radius: 1)
-            .allowsHitTesting(false)
     }
 
     private var statusLabel: some View {
@@ -565,93 +535,15 @@ struct BlockHandle: View {
         .background(warn ? Color.red : Color(nsColor: .controlAccentColor), in: Capsule())
         .fixedSize()
     }
+}
 
-    /// One gesture for both: starting on an edge of the selected block resizes it, anywhere else moves it.
-    private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .named("canvas"))
-            .onChanged { v in
-                if drag == nil, resize == nil {
-                    if let zone = store.hoverZone, store.selectedBlock == block.id {
-                        // pulling top or bottom: show where the edge lands for a comfortable fit, snap at house style
-                        var fitHeight: CGFloat?
-                        if zone.vertical, let a = store.article(block.article) {
-                            let h = store.fitHeights(block, on: pageIndex, article: a)
-                            let f = block.frame.rect
-                            let band = zone.edges.contains(.bottom)
-                                ? CGRect(x: f.minX, y: f.minY + h.tight, width: f.width, height: h.loose - h.tight)
-                                : CGRect(x: f.minX, y: f.maxY - h.loose, width: f.width, height: h.loose - h.tight)
-                            store.fitBand = (pageIndex, band, zone.edges.contains(.bottom) ? f.minY + h.house : f.maxY - h.house)
-                            fitHeight = h.house
-                        }
-                        resize = (zone, block.frame.rect, fitHeight)
-                        store.beginEdit()
-                        store.resizing = true
-                        zone.cursor.set()
-                    } else {
-                        let insets = store.insets(with: block, on: pageIndex)
-                        drag = CanvasDrag(id: block.id, page: pageIndex, start: block.frame.rect,
-                                          insetStarts: Dictionary(uniqueKeysWithValues: insets.map { ($0.id, $0.frame.rect) }))
-                        store.beginEdit()
-                        store.canvasSelection = .block(block.id)
-                        store.focusedPage = pageIndex
-                        NSCursor.closedHand.set()
-                    }
-                }
-                if let r = resize {
-                    let z = store.zoom
-                    let (rect, guides) = store.resizedBlock(block.id, start: r.start, zone: r.zone, dx: v.translation.width / z, dy: v.translation.height / z,
-                                                            page: pageIndex, fitHeight: r.fitHeight)
-                    store.activeGuides = (pageIndex, guides)
-                    store.setBlockFrame(block.id, page: pageIndex, frame: rect)
-                } else if let d = drag {
-                    store.dragging = .block(block.id)
-                    store.dragOutside = DragMath.outside(v.location, store: store, pages: pageFrames)
-                    let (snapped, guides) = DragMath.place(d.start, v.translation, zoom: store.zoom, store: store, page: d.page, excluding: Set([block.id] + d.insetStarts.keys))
-                    store.activeGuides = (d.page, guides)
-                    apply(snapped, d)
-                }
-            }
-            .onEnded { v in
-                if resize != nil {
-                    resize = nil
-                    store.fitBand = nil
-                    store.endEdit("Resize Story")
-                    store.resizing = false
-                    (store.hoverZone?.cursor ?? NSCursor.openHand).set()
-                    return
-                }
-                guard let d = drag else { return }
-                drag = nil
-                store.dragging = nil
-                NSCursor.openHand.set()
-                let z = store.zoom
-                if store.dragOutside {
-                    store.dragOutside = false
-                    apply(d.start, d)
-                    store.endEdit("Move Story")
-                    store.dropOutside(.block(block.id))
-                    return
-                }
-                let r = DragMath.place(d.start, v.translation, zoom: z, store: store, page: d.page, excluding: Set([block.id] + d.insetStarts.keys)).rect
-                if let target = pageFrames.first(where: { $0.value.contains(v.location) })?.key, target != d.page,
-                   let from = pageFrames[d.page], let to = pageFrames[target] {
-                    apply(d.start, d)      // put things back on the old page, then carry them across together
-                    let moved = r.offsetBy(dx: (from.minX - to.minX) / z, dy: (from.minY - to.minY) / z)
-                    withAnimation(.snappy) { store.moveBlock(block.id, from: d.page, to: target, frame: store.onPage(moved)) }
-                } else {
-                    apply(store.onPage(r), d)
-                }
-                store.endEdit("Move Story")
-            }
-    }
+/// The right-click menu for a story block.
+struct BlockMenu: View {
+    @Environment(IssueStore.self) private var store
+    let pageIndex: Int
+    let block: StoryBlock
 
-    private func apply(_ r: CGRect, _ d: CanvasDrag) {
-        let dx = r.minX - d.start.minX, dy = r.minY - d.start.minY
-        for (id, s) in d.insetStarts { store.setInsetFrame(id, page: d.page, frame: s.offsetBy(dx: dx, dy: dy)) }
-        store.setBlockFrame(block.id, page: d.page, frame: r)
-    }
-
-    @ViewBuilder private var menu: some View {
+    var body: some View {
         let pageCount = store.issue.layout?.pages.count ?? 0
         Menu("Columns") {
             ForEach(1...max(1, store.grid.columns), id: \.self) { n in
@@ -717,41 +609,45 @@ struct BlockHandle: View {
 
 // MARK: - Pictures and pull quotes
 
-/// The draggable handle over a picture or pull quote. Pull anywhere along its edge to resize (pictures keep their
-/// proportions; ⌥ crops). While dragging, a copy of the picture follows the pointer so it can be carried onto
-/// another page.
+/// What's drawn over a picture or pull quote: its outline and label when selected, the edge in hand, the dots, the
+/// crop hint, and while it's dragged a copy of the picture with a shadow. `full` is its hit shape (picture plus
+/// caption; an ad's fitted picture), so the outline is what a click takes. It takes no clicks itself.
 struct InsetHandle: View {
     @Environment(IssueStore.self) private var store
     let pageIndex: Int
     let inset: Inset
     let full: CGRect
     let picture: CGRect
-    let pageFrames: [Int: CGRect]
-    @Binding var drag: CanvasDrag?
-    @State private var hovering = false
-    @State private var resize: (zone: ResizeZone, start: CGRect)?
-    @State private var crop: CGPoint?            // the focus when a ⌘-drag inside the picture began
 
     var body: some View {
         let z = store.zoom
         let pad = BlockHandle.reach
         let size = CGSize(width: full.width * z, height: full.height * z)
         let selected = store.selectedInset == inset.id
-        let dragging = drag?.id == inset.id
-        let zone = selected && drag == nil ? store.hoverZone : nil
+        let pointer = store.pointer
+        let mine = pointer.item == .inset(inset.id)
+        let dragging = mine && pointer.isDragging
+        let cropping = mine && pointer.phase == .cropping
+        let zone: ResizeZone? = mine && (pointer.phase == .resizing || pointer.phase == .pressed) ? pointer.hit?.edge
+            : selected && !pointer.isActive ? store.hoverZone : nil
         ZStack(alignment: .topLeading) {
             if dragging, let img = store.picture(for: inset) {
-                Image(nsImage: img)
+                // drawn as the page draws it, so nothing changes on drop: a photo cropped to fill at its focus, an ad
+                // or graphic fitted whole inside its frame
+                let fitted = inset.kind == .extra, focus = inset.focus
+                let copy = NSImage(size: picture.size, flipped: true) { r in
+                    if fitted { ComposedPage.drawFitted(img, in: r) } else { ComposedPage.drawFilled(img, in: r, focus: focus) }
+                    return true
+                }
+                Image(nsImage: copy)
                     .resizable()
-                    .aspectRatio(contentMode: .fill)
                     .frame(width: picture.width * z, height: picture.height * z)
-                    .clipped()
-                    .offset(x: pad + (picture.minX - full.minX) * z, y: pad + (picture.minY - full.minY) * z)
-                    .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
+                .offset(x: pad + (picture.minX - full.minX) * z, y: pad + (picture.minY - full.minY) * z)
+                .shadow(color: .black.opacity(0.35), radius: 14, y: 8)
             }
             Rectangle()
                 .strokeBorder(Color.accentColor, lineWidth: selected || dragging ? 2 : 1.25)
-                .opacity(selected || dragging || hovering ? 1 : 0)
+                .opacity(selected || dragging ? 1 : 0)
                 .padding(pad)
             if selected, !dragging {
                 Text(label)
@@ -761,13 +657,13 @@ struct InsetHandle: View {
                     .background(Color.accentColor, in: Capsule())
                     .fixedSize()
                     .offset(x: pad, y: pad - 22)
-                if let live = resize?.zone ?? zone {
+                if let live = zone {
                     EdgeHighlight(zone: live, size: size).padding(pad)
                 }
-                if crop != nil || inset.kind == .teaser || (inset.kind != .pullQuote && store.hoverZone == nil && NSEvent.modifierFlags.contains(.command)) {
-                    // what the frame is hiding, and how to slide it (the teaser's box is fixed, so a plain drag does it)
+                if cropping || (inset.kind != .pullQuote && store.hoverZone == nil && NSEvent.modifierFlags.contains(.command)) {
+                    // what the frame is hiding, and how to slide it
                     let hidden = store.hidden(in: inset)
-                    let how = inset.kind == .teaser ? "Drag" : "⌘ drag"
+                    let how = "⌘ drag"
                     Text(hidden.width > 0.5 ? "\(how) to slide the crop ◁ ▷" : hidden.height > 0.5 ? "\(how) to slide the crop △ ▽" : "Nothing cropped")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
@@ -775,7 +671,6 @@ struct InsetHandle: View {
                         .background(Color.black.opacity(0.6), in: Capsule())
                         .fixedSize()
                         .position(x: pad + size.width / 2, y: pad + size.height / 2)
-                        .allowsHitTesting(false)
                 }
                 ForEach(handleZones, id: \.self) { c in
                     Circle()
@@ -783,30 +678,13 @@ struct InsetHandle: View {
                         .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: 1.5))
                         .frame(width: 10, height: 10)
                         .shadow(color: .black.opacity(0.2), radius: 1)
-                        .allowsHitTesting(false)
                         .position(x: pad + c.unit.x * size.width, y: pad + c.unit.y * size.height)
                 }
             }
         }
         .frame(width: size.width + 2 * pad, height: size.height + 2 * pad, alignment: .topLeading)
-        .contentShape(Rectangle().inset(by: selected && (zone != nil || resize != nil) ? 0 : pad))
         .offset(x: full.minX * z - pad, y: full.minY * z - pad)
-        .onHover { hovering = $0 }
-        .onTapGesture { store.canvasSelection = .inset(inset.id); store.focusedPage = pageIndex }
-        .gesture(dragGesture)
-        .contextMenu {
-            if inset.kind != .pullQuote {
-                Menu("Width") {
-                    ForEach(1...max(1, store.grid.columns), id: \.self) { n in
-                        Button(n == 1 ? "1 Column" : "\(n) Columns") { setColumns(n) }
-                    }
-                }
-            }
-            if inset.kind != .pullQuote, inset.focus != CGPoint(x: 0.5, y: 0.5) {
-                Button("Center the Crop") { store.edit("Center Crop") { store.setInsetFocus(inset.id, page: pageIndex, focus: CGPoint(x: 0.5, y: 0.5)) } }
-            }
-            Button("Remove from Page", role: .destructive) { store.removeInset(inset.id) }
-        }
+        .allowsHitTesting(false)
     }
 
     private var label: String {
@@ -819,97 +697,28 @@ struct InsetHandle: View {
 
     /// A pull quote's height follows its text, so only its sides can be pulled.
     private var handleZones: [ResizeZone] {
-        inset.kind == .pullQuote ? [.e, .w] : inset.kind == .teaser ? [] : ResizeZone.allCases
+        inset.kind == .pullQuote ? [.e, .w] : ResizeZone.allCases
     }
+}
 
-    private func liveZone(_ z: ResizeZone?) -> ResizeZone? {
-        inset.kind == .pullQuote ? z?.widthOnly : z
-    }
+/// The right-click menu for a picture or pull quote.
+struct InsetMenu: View {
+    @Environment(IssueStore.self) private var store
+    let pageIndex: Int
+    let inset: Inset
 
-
-    /// One gesture for both: starting on an edge of the selected picture resizes it, anywhere else moves it.
-    private var dragGesture: some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .named("canvas"))
-            .onChanged { v in
-                if drag == nil, resize == nil, crop == nil {
-                    if let zone = store.hoverZone, store.selectedInset == inset.id {
-                        resize = (zone, inset.frame.rect)
-                        store.beginEdit()
-                        store.resizing = true
-                        zone.cursor.set()
-                    } else if inset.kind == .teaser || (store.selectedInset == inset.id && inset.kind != .pullQuote && NSEvent.modifierFlags.contains(.command)) {
-                        // ⌘-drag inside a cropped picture slides the picture in its frame; the front teaser's box is
-                        // fixed by the template, so there a plain drag does it
-                        crop = inset.focus
-                        store.canvasSelection = .inset(inset.id)
-                        store.focusedPage = pageIndex
-                        store.beginEdit()
-                        NSCursor.closedHand.set()
-                    } else {
-                        drag = CanvasDrag(id: inset.id, page: pageIndex, start: inset.frame.rect)
-                        store.beginEdit()
-                        store.canvasSelection = .inset(inset.id)
-                        store.focusedPage = pageIndex
-                        NSCursor.closedHand.set()
-                    }
-                }
-                let z = store.zoom
-                if let start = crop {
-                    // dragging the picture to the right shows more of its left: the focus moves the other way
-                    let hidden = store.hidden(in: inset)
-                    var f = start
-                    if hidden.width > 0.5 { f.x = start.x - v.translation.width / z / hidden.width }
-                    if hidden.height > 0.5 { f.y = start.y - v.translation.height / z / hidden.height }
-                    store.setInsetFocus(inset.id, page: pageIndex, focus: f)
-                } else if let r = resize {
-                    let (rect, guides) = store.resizedInset(inset, start: r.start, zone: r.zone, dx: v.translation.width / z, dy: v.translation.height / z,
-                                                            free: NSEvent.modifierFlags.contains(.option), page: pageIndex)
-                    store.activeGuides = (pageIndex, guides)
-                    store.setInsetFrame(inset.id, page: pageIndex, frame: rect)
-                } else if let d = drag {
-                    store.dragging = .inset(inset.id)
-                    store.dragOutside = DragMath.outside(v.location, store: store, pages: pageFrames)
-                    let (snapped, guides) = DragMath.place(d.start, v.translation, zoom: z, store: store, page: d.page, excluding: [inset.id], outline: store.outline(of: inset))
-                    store.activeGuides = (d.page, guides)
-                    store.setInsetFrame(inset.id, page: d.page, frame: snapped)
+    var body: some View {
+        if inset.kind != .pullQuote {
+            Menu("Width") {
+                ForEach(1...max(1, store.grid.columns), id: \.self) { n in
+                    Button(n == 1 ? "1 Column" : "\(n) Columns") { setColumns(n) }
                 }
             }
-            .onEnded { v in
-                if crop != nil {
-                    crop = nil
-                    store.endEdit("Crop Photo")
-                    NSCursor.openHand.set()
-                    return
-                }
-                if resize != nil {
-                    resize = nil
-                    store.endEdit("Resize Photo")
-                    store.resizing = false
-                    (store.hoverZone?.cursor ?? NSCursor.openHand).set()
-                    return
-                }
-                guard let d = drag else { return }
-                drag = nil
-                store.dragging = nil
-                NSCursor.openHand.set()
-                let z = store.zoom
-                if store.dragOutside {
-                    store.dragOutside = false
-                    store.setInsetFrame(inset.id, page: d.page, frame: d.start)
-                    store.endEdit("Move Photo")
-                    store.dropOutside(.inset(inset.id))
-                    return
-                }
-                let r = DragMath.place(d.start, v.translation, zoom: z, store: store, page: d.page, excluding: [inset.id], outline: store.outline(of: inset)).rect
-                if let target = pageFrames.first(where: { $0.value.contains(v.location) })?.key, target != d.page,
-                   let from = pageFrames[d.page], let to = pageFrames[target] {
-                    let moved = r.offsetBy(dx: (from.minX - to.minX) / z, dy: (from.minY - to.minY) / z)
-                    withAnimation(.snappy) { store.moveInset(inset.id, from: d.page, to: target, frame: store.onPage(moved)) }
-                } else {
-                    store.setInsetFrame(inset.id, page: d.page, frame: store.onPage(r))
-                }
-                store.endEdit("Move Photo")
-            }
+        }
+        if inset.kind != .pullQuote, inset.focus != CGPoint(x: 0.5, y: 0.5) {
+            Button("Center the Crop") { store.edit("Center Crop") { store.setInsetFocus(inset.id, page: pageIndex, focus: CGPoint(x: 0.5, y: 0.5)) } }
+        }
+        Button("Remove from Page", role: .destructive) { store.removeInset(inset.id) }
     }
 
     private func setColumns(_ n: Int) {
@@ -954,8 +763,10 @@ struct LayoutInspector: View {
             }
             if let sel = store.canvasSelection {
                 Section("Selection") { selectionControls(sel) }
+            } else if store.isMultiSelection {
+                Section("Selection") { MultiSelectionControls() }
             }
-            if !parked.isEmpty {
+            if !parked.isEmpty, !store.isEditingTemplate {
                 Section {
                     ForEach(parked) { a in storyRow(a, status: nil, fit: nil) }
                 } header: {
@@ -964,6 +775,7 @@ struct LayoutInspector: View {
                     Text("Not on any page. Drag one onto a page to place it.").foregroundStyle(.secondary)
                 }
             }
+            if !store.isEditingTemplate {                      // a template has only components
             Section {
                 ForEach(store.issue.articles.filter { !parked.contains($0) }) { a in
                     storyRow(a, status: status[a.id], fit: fits[a.id])
@@ -974,7 +786,8 @@ struct LayoutInspector: View {
                 Text("Drag a story, one of its photos or its pull quote onto a page. Tight and loose are how far each story is set from the house style; room is what it could still give up.")
                     .foregroundStyle(.secondary)
             }
-            if !store.issue.extras.isEmpty {
+            }
+            if !store.issue.extras.isEmpty, !store.isEditingTemplate {
                 Section {
                     ForEach(store.issue.extras) { e in
                         ExtraStatusRow(extra: e, pages: extraPages[e.id] ?? [])
@@ -998,6 +811,7 @@ struct LayoutInspector: View {
                     Text("Drag one onto a page; the stories there tighten to make room. Image and PDF files dropped here, or straight onto a page, come in too.").foregroundStyle(.secondary)
                 }
             }
+            ComponentsSection(pageCount: pages.count)
         }
         .listStyle(.sidebar)
         .dropDestination(for: URL.self) { urls, _ in
@@ -1112,6 +926,8 @@ struct LayoutInspector: View {
                 }
                 .padding(.vertical, 4)
             }
+        case .component(let id):
+            ComponentSelectionControls(id: id)
         }
     }
 }
@@ -1293,9 +1109,9 @@ struct ArtChip: View {
                     } else {
                         Image(systemName: "quote.opening")
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Theme.nameplateRed)
+                            .foregroundStyle(Theme.rainbow)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Theme.nameplateRed.opacity(0.1))
+                            .background(Theme.rainbow.opacity(0.12))
                     }
                 }
                 .frame(width: 46, height: 36)

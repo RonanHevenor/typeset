@@ -7,7 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var open: ((URL) -> Void)? { didSet { if let open { pending.forEach(open); pending = [] } } }
     private var pending: [URL] = []
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where url.pathExtension == IssueFile.fileExtension {
+        for url in urls where [IssueFile.fileExtension, IssueTemplate.fileExtension, BuiltInComponents.fileExtension].contains(url.pathExtension) {
             if let open { open(url) } else { pending.append(url) }
         }
     }
@@ -23,32 +23,51 @@ struct TypesetApp: App {
         WindowGroup("Typeset") {
             ContentView()
                 .environment(store)
-                .tint(Theme.nameplateRed)
+                .tint(Theme.brandSolid)
                 .frame(minWidth: 1000, minHeight: 680)
-                .onAppear { delegate.open = { [store] url in DispatchQueue.main.async { store.openTypeset(url) } } }
+                .onAppear { delegate.open = { [store] url in DispatchQueue.main.async { store.openFromFinder(url) } } }
         }
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1280, height: 860)
         .commands {
+            CommandGroup(after: .appSettings) { SetupCommand() }
             CommandGroup(replacing: .newItem) {
-                Button("New Article") { store.newArticle() }
+                Button("New Issue") { store.newIssueCommand() }
                     .keyboardShortcut("n")
-                Button("Open Typeset File…") { store.openTypesetPrompt() }
+                Button("New Article") { store.newArticle() }
+                    .keyboardShortcut("n", modifiers: [.command, .option])
+                Button("New Template") { store.newTemplateCommand() }
+                ComponentFileCommands(store: store)
+                Divider()
+                Button("Open…") { store.openCommand() }
                     .keyboardShortcut("o")
+                OpenRecentMenu(store: store)
+                LibraryCommand()
+            }
+            CommandGroup(replacing: .saveItem) {
+                Button("Save") { if let e = ComponentEditorWindows.shared.keyEditor { e.saveCommand() } else { store.saveCommand() } }
+                    .keyboardShortcut("s")
+                Button("Save As…") { store.saveAsCommand() }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                SaveComponentAsCommand()
+                Button("Revert to Saved") { store.revertCommand() }
+                    .disabled(!store.canRevert)
+                Button("Save as Template…") { store.saveAsTemplateCommand() }
+                    .disabled(store.isEditingTemplate || store.issue.layout == nil)
             }
             CommandGroup(after: .pasteboard) {
                 Button("Paste as New Article") { store.pasteArticle() }
                     .keyboardShortcut("v", modifiers: [.command, .shift])
-                Button("Add Article from Link…") { store.addFromLinkPrompt() }
-                    .keyboardShortcut("l")
-                    .disabled(store.webWork != nil)
-                Button("Update Stories from Website") { store.updateFromWebsite() }
-                    .keyboardShortcut("u", modifiers: [.command, .shift])
-                    .disabled(store.webWork != nil || store.issue.articles.isEmpty)
+                if PolyWeb.enabled {
+                    Button("Add Article from Link…") { store.addFromLinkPrompt() }
+                        .keyboardShortcut("l")
+                        .disabled(store.webWork != nil)
+                    Button("Update Stories from Website") { store.updateFromWebsite() }
+                        .keyboardShortcut("u", modifiers: [.command, .shift])
+                        .disabled(store.webWork != nil || store.issue.articles.isEmpty)
+                }
             }
             CommandGroup(replacing: .importExport) {
-                Button("Export for Typeset…") { store.exportTypeset() }
-                    .keyboardShortcut("e")
                 Button("Export Issue as JSON…") { store.exportIssue() }
             }
             TextFormattingCommands()
@@ -103,5 +122,16 @@ struct TypesetApp: App {
                 Divider()
             }
         }
+        Window("Library", id: "library") {
+            LibraryView()
+                .environment(store)
+                .tint(Theme.brandSolid)
+        }
+        .defaultSize(width: 640, height: 520)
+        Window("Set Up Typeset", id: "setup") {
+            SetupView()
+                .tint(Theme.brandSolid)
+        }
+        .windowResizability(.contentSize)
     }
 }

@@ -33,8 +33,13 @@ final class FlowContainer: NSTextContainer {
         while true {
             if let p = pitch { y = ((y - 0.01) / p).rounded(.up) * p }
             if y + h > size.height + 0.01 { return .zero }
-            let hits = obstacles.filter { $0.minY < y + h - slack && $0.maxY > y && $0.minX < width && $0.maxX > 0 }
+            // a hundredth of a point either way: a picture put on the line grid ends exactly where a line starts, and
+            // rounding in page coordinates mustn't push that line, and the text under the caption, a line lower
+            let hits = obstacles.filter { $0.minY < y + h - slack - 0.01 && $0.maxY > y + 0.01 && $0.minX < width && $0.maxX > 0 }
             if hits.isEmpty { return NSRect(x: 0, y: y, width: width, height: h) }
+            // display type (no grid) under something that only clips the top of the line, such as a caption above the
+            // headline reaching a few points down: the line goes under it whole rather than squeezed beside it
+            if pitch == nil, let low = hits.map(\.maxY).max(), low - y < h * 0.4 { y = low; continue }
             if let best = Self.free(width: width, minus: hits).max(by: { $0.width < $1.width }),
                best.width >= width * minimumFraction {
                 return NSRect(x: best.lo, y: y, width: best.width, height: h)
@@ -84,6 +89,8 @@ enum DrawOp {
     case fitted(NSImage, CGRect)              // scaled to fit inside the frame, whole
     case art(NSImage, CGRect)                  // vector art, drawn as is
     case missing(CGRect)
+    case path(NSBezierPath, NSColor?, NSColor?, CGFloat)   // a component's shape: filled, stroked, or both
+    case placeholder(CGRect, FrameType)        // an empty frame: drawn on screen only (markers), never printed
 }
 
 /// One page, set and ready to draw at any scale (screen, thumbnail or PDF).
@@ -105,6 +112,8 @@ final class ComposedPage {
     var pictureFrames: [Inset.ID: CGRect] = [:]
     var storyFrames: [StoryBlock.ID: CGRect] = [:]
     var blockResults: [StoryBlock.ID: Composer.BlockResult] = [:]
+    var componentFrames: [PlacedComponent.ID: CGRect] = [:]                     // placed components, for hit testing
+    var componentBlockResults: [PlacedComponent.ID: [Frame.ID: Composer.BlockResult]] = [:]   // stories set in body and whole-story frames
     var oversets: [Overset] = []                                                // never, now: text that doesn't fit goes online
     var online: [Overset] = []                                                  // blocks ending "Read the rest at poly.rpi.edu."
 
@@ -150,19 +159,29 @@ final class ComposedPage {
                     HouseStyle.ink.setStroke(); p.stroke()
                 }
             case let .fitted(img, r):
-                let s = img.size
-                guard s.width > 0, s.height > 0 else { break }
-                let k = min(r.width / s.width, r.height / s.height)
-                let f = CGRect(x: r.midX - s.width * k / 2, y: r.midY - s.height * k / 2, width: s.width * k, height: s.height * k)
-                img.draw(in: f, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
-                         hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)])
+                Self.drawFitted(img, in: r)
             case let .art(img, r):
                 img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             case let .missing(r):
                 NSColor(white: 0.9, alpha: 1).setFill(); r.fill()
+            case let .path(p, fill, stroke, w):
+                if let fill { fill.setFill(); p.fill() }
+                if let stroke, w > 0 { p.lineWidth = w; stroke.setStroke(); p.stroke() }
+            case let .placeholder(r, type):
+                if markers { EmptyFrameArt.draw(type, in: r) }
             }
         }
         if markers { drawMarkers(fitsSettled: !provisional) }
+    }
+
+    /// A picture drawn whole inside a frame, centred: an ad or graphic.
+    static func drawFitted(_ img: NSImage, in r: CGRect) {
+        let s = img.size
+        guard s.width > 0, s.height > 0 else { return }
+        let k = min(r.width / s.width, r.height / s.height)
+        let f = CGRect(x: r.midX - s.width * k / 2, y: r.midY - s.height * k / 2, width: s.width * k, height: s.height * k)
+        img.draw(in: f, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
+                 hints: [.interpolation: NSNumber(value: NSImageInterpolation.high.rawValue)])
     }
 
     static func drawFilled(_ img: NSImage, in r: CGRect, focus: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
@@ -359,13 +378,16 @@ final class Composer {
         var kicker: CGRect?
         var headTop: CGFloat = 0           // where the display type starts: the block's top, or lower when the byline is held level with a neighbour's
         var jump: CGRect
+        var headlineSize: CGFloat = 0      // the size the headline is set at: the block's, or smaller to keep it out of a picture's way
     }
 
     static let language = NSAttributedString.Key(kCTLanguageAttributeName as String)
-    static let nameplate: NSImage? = Bundle.main.url(forResource: "nameplate", withExtension: "pdf").flatMap(NSImage.init(contentsOf:))
+    var artImages: [ArtElement.ID: (hash: Int, image: NSImage)] = [:]     // a component's embedded art, decoded once
 
     private var bodies: [String: (key: Int, text: NSAttributedString)] = [:]
     private var extras: [Extra.ID: Extra] = [:]
+    /// The issue last composed: where `obstacles` finds the versions of a page's placed components.
+    var componentSource: Issue?
     private struct FitEntry { var key: Int; var fit: Fit; var info: FitInfo; var quick: Bool; var tight: Measure }
     private var fitCache: [Article.ID: FitEntry] = [:]
     /// The last composition, handed back as long as the issue hasn't changed: a screen update asks several times.
@@ -426,10 +448,11 @@ final class Composer {
 
     // MARK: styles
 
-    static func bodyStyle(leading: CGFloat = HouseStyle.leading) -> NSParagraphStyle {
+    /// The Body style. A story's first paragraph is set flush left (`first`); every later one is indented.
+    static func bodyStyle(leading: CGFloat = HouseStyle.leading, first: Bool = false) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
         p.alignment = .justified
-        p.firstLineHeadIndent = HouseStyle.indent
+        p.firstLineHeadIndent = first ? 0 : HouseStyle.indent
         p.minimumLineHeight = leading
         p.maximumLineHeight = leading
         p.hyphenationFactor = 0.95
@@ -451,6 +474,9 @@ final class Composer {
         let s = NSMutableAttributedString(attributedString: Markup.attributed(Self.paragraphs(of: a), size: HouseStyle.bodySize))
         let all = NSRange(location: 0, length: s.length)
         s.addAttributes([.paragraphStyle: Self.bodyStyle(leading: fit.leading), .foregroundColor: HouseStyle.ink, .ligature: 1, Self.language: "en"], range: all)
+        if let first = Self.paragraphRanges(s.string).first {      // the first paragraph flush left
+            s.addAttribute(.paragraphStyle, value: Self.bodyStyle(leading: fit.leading, first: true), range: first)
+        }
         if fit.level != 0 { Self.space(s, range: all, as: fit) }
         if !fit.local.isEmpty {
             let ranges = Self.paragraphRanges(s.string)
@@ -498,13 +524,13 @@ final class Composer {
     /// A paragraph set alone at a base level, with its tail from `from` at a level of its own.
     private var paragraphTexts: [String: NSAttributedString] = [:]      // a paragraph at a base setting, before any tail
 
-    private func paragraphText(_ p: String, base: Double, tail: Tail?) -> NSAttributedString {
-        let key = "\(p.hashValue)|\(Int((base * 100).rounded()))"
+    private func paragraphText(_ p: String, base: Double, tail: Tail?, first: Bool) -> NSAttributedString {
+        let key = "\(p.hashValue)|\(Int((base * 100).rounded()))|\(first)"
         let based: NSAttributedString
         if let b = paragraphTexts[key] { based = b } else {
             let s = NSMutableAttributedString(attributedString: Markup.attributed([p], size: HouseStyle.bodySize))
             let all = NSRange(location: 0, length: s.length)
-            s.addAttributes([.paragraphStyle: Self.bodyStyle(), .ligature: 1, Self.language: "en"], range: all)
+            s.addAttributes([.paragraphStyle: Self.bodyStyle(first: first), .ligature: 1, Self.language: "en"], range: all)
             if base != 0 { Self.space(s, range: all, as: Fit(level: base)) }
             paragraphTexts[key] = s
             based = s
@@ -533,23 +559,23 @@ final class Composer {
         return out
     }
 
-    private func paragraphLines(_ p: String, width: CGFloat, base: Double) -> [NSRange] {
-        let key = "\(p.hashValue)|\(width)|\(Int((base * 100).rounded()))"
+    private func paragraphLines(_ p: String, width: CGFloat, base: Double, first: Bool) -> [NSRange] {
+        let key = "\(p.hashValue)|\(width)|\(Int((base * 100).rounded()))|\(first)"
         if let l = paragraphLayouts[key] { return l }
-        let l = lines(of: paragraphText(p, base: base, tail: nil), width: width)
+        let l = lines(of: paragraphText(p, base: base, tail: nil, first: first), width: width)
         paragraphLayouts[key] = l
         return l
     }
 
-    private func tailLineCount(_ p: String, width: CGFloat, base: Double, tail: Tail) -> Int {
-        let key = "\(p.hashValue)|\(width)|\(Int((base * 100).rounded()))|\(tail.from)|\(Int((tail.level * 100).rounded()))"
+    private func tailLineCount(_ p: String, width: CGFloat, base: Double, tail: Tail, first: Bool) -> Int {
+        let key = "\(p.hashValue)|\(width)|\(Int((base * 100).rounded()))|\(tail.from)|\(Int((tail.level * 100).rounded()))|\(first)"
         if let n = tailLines[key] { return n }
         var n: Int
-        let base0 = paragraphLines(p, width: width, base: base)
+        let base0 = paragraphLines(p, width: width, base: base, first: first)
         if tail.from == 0, tail.level != 0 {
             // the whole paragraph at one setting reads the same whatever the story's own setting was, so it's shared
             // between the uniform levels the search tries (a level of 0 differs: it carries an explicit zero kern)
-            n = paragraphLines(p, width: width, base: tail.level).count
+            n = paragraphLines(p, width: width, base: tail.level, first: first).count
         } else if tail.from > 0, let k = base0.firstIndex(where: { $0.location == tail.from }) {
             // TextKit breaks a paragraph one line at a time, each line from where the last one ended, so setting the
             // end of a paragraph differently can't move any break before it: the lines up to `from` stand, and only
@@ -559,7 +585,7 @@ final class Composer {
             if tail.level != 0, let r = tailLines[restKey] {
                 n = k + r
             } else {
-                let full = paragraphText(p, base: base, tail: tail)
+                let full = paragraphText(p, base: base, tail: tail, first: first)
                 let rest = NSMutableAttributedString(attributedString: full.attributedSubstring(from: NSRange(location: tail.from, length: full.length - tail.from)))
                 rest.addAttribute(.paragraphStyle, value: Self.continuationStyle, range: NSRange(location: 0, length: rest.length))
                 let r = lines(of: rest, width: width).count
@@ -567,7 +593,7 @@ final class Composer {
                 n = k + r
             }
         } else {
-            n = lines(of: paragraphText(p, base: base, tail: tail), width: width).count
+            n = lines(of: paragraphText(p, base: base, tail: tail, first: first), width: width).count
         }
         tailLines[key] = n
         return n
@@ -597,7 +623,7 @@ final class Composer {
         var options: [[Option]] = []
         for (i, p) in paragraphs.enumerated() {
             if stopped || shouldStop?() == true { stopped = true; return nil }
-            let lines = paragraphLines(p, width: width, base: base)
+            let lines = paragraphLines(p, width: width, base: base, first: i == 0)
             let position = 1 + 0.5 * Double(n - 1 - i) / Double(n)
             var best: [Int: Option] = [:]                   // the cheapest way to each gain
             let length = (p as NSString).length
@@ -614,7 +640,7 @@ final class Composer {
                 // every strength is tried: hyphenation means a stronger setting can now and then gain fewer lines
                 for level in levels {
                     let tail = Tail(from: from, level: level)
-                    let g = Int(dir) * (tailLineCount(p, width: width, base: base, tail: tail) - lines.count)
+                    let g = Int(dir) * (tailLineCount(p, width: width, base: base, tail: tail, first: i == 0) - lines.count)
                     guard g >= 1 else { continue }
                     // strength squared: moving a big run a little beats moving a small run a lot
                     let d = abs(level - base)
@@ -669,16 +695,27 @@ final class Composer {
         return out
     }
 
+    /// A field's markup set in `attrs`: its *italic* runs in the face's italic (`HouseStyle.italic`), marked with
+    /// `Markup.italicKey` so the IDML export can name the real italic.
+    static func marked(_ markup: String, _ attrs: [NSAttributedString.Key: Any], uppercase: Bool = false) -> NSMutableAttributedString {
+        let out = NSMutableAttributedString()
+        for (text, italic) in Markup.runs(markup) {
+            var a = attrs
+            if italic, let f = a[.font] as? NSFont { a[.font] = HouseStyle.italic(f); a[Markup.italicKey] = true }
+            out.append(NSAttributedString(string: uppercase ? text.uppercased() : text, attributes: a))
+        }
+        return out
+    }
+
     /// The label over a headline, in small bold capitals.
     static func kicker(_ text: String) -> NSAttributedString {
-        NSAttributedString(string: text.uppercased(), attributes: [
-            .font: HouseStyle.font(HouseStyle.kickerFace, HouseStyle.kickerSize), .foregroundColor: HouseStyle.ink, .kern: 1.2])
+        marked(text, [.font: HouseStyle.font(HouseStyle.kickerFace, HouseStyle.kickerSize), .foregroundColor: HouseStyle.ink, .kern: 1.2], uppercase: true)
     }
 
     /// The byline's names wrapped to a width, one string per line: the Times breaks a shared byline at "and".
     static func bylineLines(_ author: String, width: CGFloat) -> [String] {
         let f = HouseStyle.font("Raleway-SemiBold", 12)
-        func w(_ s: String) -> CGFloat { (s as NSString).size(withAttributes: [.font: f]).width }
+        func w(_ s: String) -> CGFloat { (Markup.plain(s) as NSString).size(withAttributes: [.font: f]).width }
         let words = author.split(separator: " ").map(String.init)
         var lines: [String] = [], line = ""
         for word in words {
@@ -686,7 +723,7 @@ final class Composer {
             if w(trial) <= width || line.isEmpty { line = trial } else { lines.append(line); line = word }
         }
         if !line.isEmpty { lines.append(line) }
-        return lines
+        return Markup.balanced(lines)                      // italics running over a line break close and reopen
     }
 
     /// The byline's height at a width: the house 35 pt for one line of names, a line's leading for each more.
@@ -708,14 +745,14 @@ final class Composer {
         func attrs(_ face: String) -> [NSAttributedString.Key: Any] {
             [.font: HouseStyle.font(face, 9), .foregroundColor: HouseStyle.ink, .paragraphStyle: p, language: "en"]
         }
-        let s = NSMutableAttributedString(string: cap, attributes: attrs("MinionPro-Bold"))
+        let s = marked(cap, attrs("MinionPro-Bold"))
         if !credit.isEmpty {
             if s.length > 0 { s.append(NSAttributedString(string: "  ", attributes: attrs("MinionPro-Regular"))) }
             if let slash = credit.firstIndex(of: "/") {
-                s.append(NSAttributedString(string: String(credit[...slash]), attributes: attrs("MinionPro-Regular")))
-                s.append(NSAttributedString(string: String(credit[credit.index(after: slash)...]), attributes: attrs("MinionPro-It")))
+                s.append(marked(String(credit[...slash]), attrs("MinionPro-Regular")))
+                s.append(marked(String(credit[credit.index(after: slash)...]), attrs("MinionPro-It")))
             } else {
-                s.append(NSAttributedString(string: credit, attributes: attrs("MinionPro-Regular")))
+                s.append(marked(credit, attrs("MinionPro-Regular")))
             }
         }
         return s
@@ -726,8 +763,7 @@ final class Composer {
         p.hyphenationFactor = 1
         p.minimumLineHeight = size * lineHeight
         p.maximumLineHeight = size * lineHeight
-        return NSAttributedString(string: text, attributes: [
-            .font: HouseStyle.font("UtopiaStd-BoldIt", size), .foregroundColor: HouseStyle.ink, .paragraphStyle: p, language: "en"])
+        return marked(text, [.font: HouseStyle.font("UtopiaStd-BoldIt", size), .foregroundColor: HouseStyle.ink, .paragraphStyle: p, language: "en"])
     }
 
     static func pullQuote(_ text: String, width: CGFloat) -> NSAttributedString {
@@ -736,8 +772,7 @@ final class Composer {
         p.alignment = .center
         p.minimumLineHeight = size * 1.2
         p.maximumLineHeight = size * 1.2
-        return NSAttributedString(string: text, attributes: [
-            .font: HouseStyle.font("Raleway", size), .foregroundColor: HouseStyle.ink, .paragraphStyle: p])
+        return marked(text, [.font: HouseStyle.font("Raleway", size), .foregroundColor: HouseStyle.ink, .paragraphStyle: p])
     }
 
     func height(of s: NSAttributedString, width: CGFloat) -> CGFloat {
@@ -754,21 +789,28 @@ final class Composer {
 
     struct InsetGeometry { var picture: CGRect; var text: NSAttributedString?; var textRect: CGRect?; var full: CGRect }
 
+    /// A picture of `size` fitted whole inside `r`, centred; `r` itself when the size isn't known.
+    static func fitted(_ size: CGSize?, in r: CGRect) -> CGRect {
+        guard let s = size, s.width > 0, s.height > 0, r.width > 0, r.height > 0 else { return r }
+        let k = min(r.width / s.width, r.height / s.height)
+        return CGRect(x: r.midX - s.width * k / 2, y: r.midY - s.height * k / 2, width: s.width * k, height: s.height * k)
+    }
+
     func geometry(_ inset: Inset, _ article: Article?, _ extra: Extra? = nil) -> InsetGeometry? {
         let r = inset.frame.rect
         if inset.kind == .extra {
             guard let e = extra else { return nil }
-            guard let c = Self.caption(Photo(path: e.path, caption: e.caption, credit: e.credit), width: r.width) else {
-                return InsetGeometry(picture: r, text: nil, textRect: nil, full: r)
+            // an ad or graphic is drawn whole, fitted inside its frame: the picture is what's drawn, so text wraps
+            // around the ad itself, not the empty part of a frame of another shape
+            let pic = Self.fitted(image(e.path)?.size, in: r)
+            guard let c = Self.caption(Photo(path: e.path, caption: e.caption, credit: e.credit), width: pic.width) else {
+                return InsetGeometry(picture: pic, text: nil, textRect: nil, full: pic)
             }
-            let cr = CGRect(x: r.minX, y: r.maxY + 4, width: r.width, height: height(of: c, width: r.width))
-            return InsetGeometry(picture: r, text: c, textRect: cr, full: r.union(cr))
+            let cr = CGRect(x: pic.minX, y: pic.maxY + 4, width: pic.width, height: height(of: c, width: pic.width))
+            return InsetGeometry(picture: pic, text: c, textRect: cr, full: pic.union(cr))
         }
         guard let a = article else { return nil }
         switch inset.kind {
-        case .teaser:
-            guard a.photos.contains(where: { $0.id == inset.photo }) else { return nil }
-            return InsetGeometry(picture: r, text: nil, textRect: nil, full: r)
         case .photo:
             guard let p = a.photos.first(where: { $0.id == inset.photo }) else { return nil }
             guard let c = Self.caption(p, width: r.width) else { return InsetGeometry(picture: r, text: nil, textRect: nil, full: r) }
@@ -795,7 +837,7 @@ final class Composer {
     }
 
     static let clearAbovePicture: CGFloat = 8
-    static let clearBelowPicture: CGFloat = 10
+    static let clearBelowPicture: CGFloat = 4             // under the caption: the text comes up close, a line nearer than it was at 10
 
     /// A picture's frame put on a story's line grid. The top goes where a line ends plus the clearance above a
     /// picture, so the line over it is always the same distance away; the height is trimmed by less than a line
@@ -819,7 +861,7 @@ final class Composer {
 
     /// The area body text keeps clear of around a picture and its caption.
     static func wrap(_ full: CGRect) -> CGRect {
-        CGRect(x: full.minX - HouseStyle.gutter, y: full.minY - 8, width: full.width + 2 * HouseStyle.gutter, height: full.height + 8 + 10)
+        CGRect(x: full.minX - HouseStyle.gutter, y: full.minY - clearAbovePicture, width: full.width + 2 * HouseStyle.gutter, height: full.height + clearAbovePicture + clearBelowPicture)
     }
 
     // MARK: story modules
@@ -840,7 +882,14 @@ final class Composer {
     private func setHeadline(_ markup: String, frame: CGRect, size: CGFloat, avoid: [CGRect])
         -> (storage: NSTextStorage, manager: NSLayoutManager, container: FlowContainer, used: CGFloat)? {
         guard !Markup.plain(markup).trimmed.isEmpty else { return nil }
-        let storage = NSTextStorage(attributedString: Self.headline(markup: markup, size: size))
+        return setHeadline(Self.headline(markup: markup, size: size), frame: frame, avoid: avoid)
+    }
+
+    /// A headline set in a frame as a block sets it (a headline frame of a component draws the same lines).
+    func setHeadline(_ text: NSAttributedString, frame: CGRect, avoid: [CGRect])
+        -> (storage: NSTextStorage, manager: NSLayoutManager, container: FlowContainer, used: CGFloat)? {
+        guard text.length > 0 else { return nil }
+        let storage = NSTextStorage(attributedString: text)
         let lm = makeLayoutManager()
         storage.addLayoutManager(lm)
         let tc = FlowContainer(size: CGSize(width: frame.width, height: max(frame.height, 1)))
@@ -856,39 +905,41 @@ final class Composer {
     /// Lay out the furniture of a story module: headline, byline, columns, jump line.
     /// With `draw` false the headline is only set when something is in its way.
     func blockGeometry(_ a: Article, frame: CGRect, columns: Int, headlineSize: CGFloat, avoid obstacles: [CGRect],
-                       bylineColumns: Int = 1, bodyTop atLeast: CGFloat? = nil, draw: Bool = true) -> BlockGeometry {
-        let colW = (frame.width - CGFloat(columns - 1) * HouseStyle.gutter) / CGFloat(columns)
-        func colX(_ i: Int) -> CGFloat { frame.minX + CGFloat(i) * (colW + HouseStyle.gutter) }
+                       bylineColumns: Int = 1, bodyTop atLeast: CGFloat? = nil, draw: Bool = true,
+                       gutter: CGFloat = HouseStyle.gutter, bodyOnly: Bool = false) -> BlockGeometry {
+        let colW = (frame.width - CGFloat(columns - 1) * gutter) / CGFloat(columns)
+        func colX(_ i: Int) -> CGFloat { frame.minX + CGFloat(i) * (colW + gutter) }
         var avoid = obstacles.filter { $0.intersects(frame) }
-        // obstacles come padded for body text (wrap: 8 pt above a picture, 10 below). Display type keeps only a
+        // obstacles come padded for body text (wrap: 8 pt above a picture, 4 below its caption). Display type keeps only a
         // few points clear, so a headline wraps when a picture is really in its way, not when one sits a line below
         let display = avoid.map {
             CGRect(x: $0.minX, y: $0.minY + 8 - Self.displayClearance, width: $0.width,
-                   height: max(1, $0.height - (8 - Self.displayClearance) - (10 - Self.displayClearance)))
+                   height: max(1, $0.height - (Self.clearAbovePicture - Self.displayClearance) - (Self.clearBelowPicture - Self.displayClearance)))
         }
 
-        let kick = Self.kickerHeight(a)
-        var kicker = kick > 0 ? CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: kick) : nil
-        var headFrame = CGRect(x: frame.minX, y: frame.minY + kick, width: frame.width, height: max(1, frame.height - kick))
-        let clear = headlineHeight(a, width: frame.width, size: headlineSize) - kick
+        // a body frame in a component carries the body alone: no kicker, headline or byline
+        let kick = bodyOnly ? 0 : Self.kickerHeight(a)
+        let kicker = kick > 0 ? CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: kick) : nil
+        let headFrame = CGRect(x: frame.minX, y: frame.minY + kick, width: frame.width, height: max(1, frame.height - kick))
+        let clear = bodyOnly ? 0 : headlineHeight(a, width: frame.width, size: headlineSize) - kick
         let band = CGRect(x: frame.minX, y: headFrame.minY, width: frame.width, height: clear)
-        let head = draw || display.contains(where: { $0.intersects(band) })
-            ? setHeadline(a.headline.trimmed, frame: headFrame, size: headlineSize, avoid: display) : nil
+        let inTheWay = display.contains(where: { $0.intersects(band) })
+        // a picture in the headline's way: the headline may be set smaller rather than squeezed beside it
+        let size = !bodyOnly && inTheWay ? fittedHeadlineSize(a.headline.trimmed, frame: headFrame, size: headlineSize, avoid: display) : headlineSize
+        let head = !bodyOnly && (draw || inTheWay)
+            ? setHeadline(a.headline.trimmed, frame: headFrame, size: size, avoid: display) : nil
         let used = head?.used ?? clear
         let natural = headFrame.minY + used + (used > 0 || kick > 0 ? HouseStyle.headlineGap : 0)
-        // stories set side by side start their bylines on one line (`atLeast`): the shorter headline moves down
-        // to meet it, so the air it gains is over the headline, where a headline carries air, not under it
+        // stories set side by side start their bylines on one line (`atLeast`). The tops stay level too: the
+        // kicker or headline of each starts at the block's top, so the top things line up across the page, and the
+        // shorter headline's extra air goes between it and its byline
         let extra = max(0, (atLeast ?? 0) - natural)
-        if extra > 0 {
-            headFrame.origin.y += extra
-            kicker = kicker.map { $0.offsetBy(dx: 0, dy: extra) }
-        }
         let bodyTop = natural + extra
 
         var byline: CGRect?
-        if !a.author.trimmed.isEmpty {
+        if !bodyOnly, !a.author.trimmed.isEmpty {
             let n = max(1, min(columns, bylineColumns))
-            let bw = colW * CGFloat(n) + HouseStyle.gutter * CGFloat(n - 1)
+            let bw = colW * CGFloat(n) + gutter * CGFloat(n - 1)
             let h = Self.bylineHeight(a, width: bw)
             var y = bodyTop
             while let hit = avoid.first(where: { $0.minY < y + h && $0.maxY > y && $0.minX < colX(0) + bw && $0.maxX > colX(0) }) {
@@ -899,10 +950,45 @@ final class Composer {
                 avoid.append(CGRect(x: colX(0), y: y, width: bw, height: h + 4))
             }
         }
-        let jump = CGRect(x: colX(columns - 1), y: frame.maxY - HouseStyle.leading - 3, width: colW, height: HouseStyle.leading + 3)
+        // the jump line goes at the foot of the last column the text reaches the bottom of: the rightmost column
+        // whose foot nothing covers (a picture or graphic over the last columns' feet sends it left, under the text)
+        func jumpRect(_ i: Int) -> CGRect { CGRect(x: colX(i), y: frame.maxY - HouseStyle.leading - 3, width: colW, height: HouseStyle.leading + 3) }
+        let jump = (0..<columns).reversed().map(jumpRect).first { r in !avoid.contains { $0.intersects(r) } } ?? jumpRect(columns - 1)
         let cols = (0..<columns).map { CGRect(x: colX($0), y: bodyTop, width: colW, height: max(0, frame.maxY - bodyTop)) }
         return BlockGeometry(headline: head.map { ($0.storage, $0.manager, $0.container) }, bodyTop: bodyTop,
-                             columns: cols, avoid: avoid, byline: byline, kicker: kicker, headTop: frame.minY + extra, jump: jump)
+                             columns: cols, avoid: avoid, byline: byline, kicker: kicker, headTop: frame.minY, jump: jump,
+                             headlineSize: size)
+    }
+
+    private var fittedHeadlineSizes: [String: CGFloat] = [:]
+
+    /// The size to set a headline at when a picture is in its way. Squeezed beside a picture, a headline can end
+    /// up a word to a line in a narrow strip with empty space around it ("reimagining / HASS" beside a photo), so
+    /// sizes down to 3/4 of the block's are tried, each costed: a line squeezed beside a picture costs 1, the
+    /// empty space beside such lines up to 1 more per line's worth, and shrinking 6 per whole size lost (so about
+    /// a sixth smaller is worth one squeezed line). The largest size of the lowest cost wins.
+    func fittedHeadlineSize(_ markup: String, frame: CGRect, size: CGFloat, avoid: [CGRect]) -> CGFloat {
+        let key = "\(markup)|\(frame)|\(size)|\(avoid)"
+        if let s = fittedHeadlineSizes[key] { return s }
+        func cost(_ s: CGFloat) -> Double? {
+            guard let h = setHeadline(markup, frame: frame, size: s, avoid: avoid) else { return nil }
+            var squeezed = 0, empty: CGFloat = 0, lineHeight: CGFloat = 1
+            h.manager.enumerateLineFragments(forGlyphRange: h.manager.glyphRange(for: h.container)) { rect, used, _, _, _ in
+                lineHeight = max(lineHeight, rect.height)
+                guard rect.width < frame.width - 0.5 else { return }
+                squeezed += 1
+                empty += max(0, rect.width - used.width) * rect.height
+            }
+            return Double(squeezed) + Double(empty / (frame.width * lineHeight)) + 6 * Double(1 - s / size)
+        }
+        var best = size, bestCost = cost(size) ?? 0
+        var s = size - 1
+        while bestCost > 0.001, s >= max(size * 0.75, 14) {
+            if let c = cost(s), c < bestCost - 0.001 { best = s; bestCost = c }
+            s -= 1
+        }
+        fittedHeadlineSizes[key] = best
+        return best
     }
 
     /// Where the body (and byline) starts in each block of a page once stories set side by side are lined up: blocks
@@ -919,7 +1005,9 @@ final class Composer {
         let blocks = page.stories.filter { natural[$0.id] != nil }
         for b in blocks {
             let row = blocks.filter { abs($0.frame.y - b.frame.y) <= 6 && $0.article != b.article || $0.id == b.id }
-            guard row.count > 1, let lowest = row.compactMap({ natural[$0.id] }).max(), let mine = natural[b.id] else { continue }
+            // a story set in a component's frames sits in the row too, its body top fixed where its frame starts
+            let heads = obs.storyHeads.filter { abs($0.top - b.frame.y) <= 6 && $0.article != b.article }.map(\.bodyTop)
+            guard row.count + heads.count > 1, let lowest = (row.compactMap({ natural[$0.id] }) + heads).max(), let mine = natural[b.id] else { continue }
             if lowest - mine > 0.5, lowest - mine <= 60 { out[b.id] = lowest }
         }
         return out
@@ -1050,16 +1138,16 @@ final class Composer {
     @discardableResult
     func setBlock(_ a: Article, frame: CGRect, columns: Int, headlineSize: CGFloat, start: Int,
                   continuedFrom: Int?, jumpTo: Int?, avoid obstacles: [CGRect], fit: Fit = .neutral,
-                  bylineColumns: Int = 1, bodyTop: CGFloat? = nil, geometry: BlockGeometry? = nil, into page: ComposedPage?) -> BlockResult {
+                  bylineColumns: Int = 1, bodyTop: CGFloat? = nil, geometry: BlockGeometry? = nil,
+                  gutter: CGFloat = HouseStyle.gutter, bodyOnly: Bool = false, into page: ComposedPage?) -> BlockResult {
         let g = geometry ?? blockGeometry(a, frame: frame, columns: columns, headlineSize: headlineSize, avoid: obstacles,
-                                          bylineColumns: bylineColumns, bodyTop: bodyTop, draw: page != nil)
+                                          bylineColumns: bylineColumns, bodyTop: bodyTop, draw: page != nil, gutter: gutter, bodyOnly: bodyOnly)
         if let page {
             if let k = g.kicker {
                 let t = Self.kicker(a.kicker.trimmed)
                 let w = ceil(t.size().width) + 2
                 let f = HouseStyle.font(HouseStyle.kickerFace, HouseStyle.kickerSize)
                 page.ops.append(.text(t, CGRect(x: k.minX, y: k.minY + 9.5 - f.ascender, width: min(w, k.width), height: ceil(f.ascender - f.descender) + 2)))
-                page.ops.append(.line(CGPoint(x: k.minX, y: k.minY + 13), CGPoint(x: k.minX + min(w, k.width), y: k.minY + 13), 0.5, HouseStyle.ink))
             }
             if let h = g.headline {
                 page.ops.append(.flow(h.manager, h.container, CGPoint(x: frame.minX, y: g.headTop + (g.kicker?.height ?? 0))))
@@ -1125,7 +1213,8 @@ final class Composer {
                     let hyphenated = e > t.prefix && letter(e - 1) && letter(e)
                     if hyphenated { hyphens.append(t.start + e - t.prefix) }
                     if let log = Self.lineLog {
-                        let indent = c.location == 0 || str.character(at: c.location - 1) == 0x0A
+                        let indent = (c.location == 0 || str.character(at: c.location - 1) == 0x0A)
+                            && !(t.start == 0 && c.location == 0)                // a story's first paragraph is flush
                         let line = str.substring(with: c).replacingOccurrences(of: "\n", with: "")
                         log.write("\(a.id)\t\(rect.width)\t\(indent ? 1 : 0)\t\(hyphenated ? 1 : 0)\t\(usedRect.width)\t\(line)\n".data(using: .utf8)!)
                     }
@@ -1139,7 +1228,7 @@ final class Composer {
         if online { overset = lineCount(a, start: end, continuedFrom: nil, width: g.columns[0].width, fit: fit) }
         if let page, end < t.total {
             let p = NSMutableParagraphStyle(); p.alignment = .right
-            let line = jumped ? "See \(HouseStyle.jumpWord(a.headline)), Page \(jumpTo!)." : HouseStyle.onlineLine
+            let line = jumped ? "See \(a.jumpWord), Page \(jumpTo!)." : HouseStyle.onlineLine
             let s = NSAttributedString(string: line, attributes: [
                 .font: HouseStyle.font("Raleway-Bold", 12), .foregroundColor: HouseStyle.ink, .paragraphStyle: p])
             let f = HouseStyle.font("Raleway-Bold", 12)
@@ -1194,7 +1283,7 @@ final class Composer {
     static func label(_ text: String, face: String, size: CGFloat, color: NSColor = HouseStyle.ink,
                       _ align: Align, baseline: CGFloat, width maxWidth: CGFloat? = nil) -> DrawOp {
         let f = HouseStyle.font(face, size)
-        let s = NSAttributedString(string: text, attributes: [.font: f, .foregroundColor: color])
+        let s = marked(text, [.font: f, .foregroundColor: color])
         let w = min(ceil(s.size().width) + 1, maxWidth ?? .greatestFiniteMagnitude)
         let x: CGFloat
         switch align {
@@ -1205,68 +1294,20 @@ final class Composer {
         return .text(s, CGRect(x: x, y: baseline - f.ascender, width: w, height: ceil(f.ascender - f.descender) + 2))
     }
 
-    // MARK: page furniture
-
-    private func frontMatter(_ issue: Issue, _ page: PageLayout, articles: [Article.ID: Article],
-                             firstPage: [Article.ID: Int], into cp: ComposedPage) {
-        typealias F = HouseStyle.Front
-        cp.ops.append(.fill(F.teaserBar, HouseStyle.red))
-        let teased = page.teasers.prefix(F.teaserColumns.count).compactMap { articles[$0] }
-        let t = teaserSetting(teased)
-        for (a, col) in zip(teased, F.teaserColumns) {
-            let label = firstPage[a.id].map { "Page \($0)" } ?? "Inside"
-            cp.ops.append(Self.label(label, face: "Raleway-SemiBold", size: 12, color: .white, .left(col.x + 4.5), baseline: 62.8))
-            cp.ops.append(.text(Self.teaser(a.teaserHeadline, size: t.size, lineHeight: t.lineHeight), CGRect(x: col.x, y: t.top, width: col.width, height: t.height)))
-        }
-        if let art = Self.nameplate { cp.ops.append(.art(art, F.nameplate)) }
-        let df = DateFormatter()
-        df.dateFormat = "MMMM d, yyyy"
-        let line = "\(df.string(from: issue.date)) | Vol. \(issue.volume) Ed. \(issue.edition)"
-        cp.ops.append(Self.label(line, face: "Raleway-SemiBold", size: 12, color: .white, .right(F.datelineRight), baseline: F.datelineBaseline))
-    }
-
-    struct TeaserSetting { var size: CGFloat; var lines: Int; var lineHeight: CGFloat; var top: CGFloat
-        var height: CGFloat { CGFloat(lines) * size * lineHeight + 2 } }
-
-    /// The three teasers over the nameplate, at the house 16 pt wherever the headlines allow: two lines each, or
-    /// three (set a little tighter, started just under the bar) when one needs them. Only a headline that won't
-    /// go in three lines at 16 brings the size down, half a point at a time, with as many lines as the band
-    /// under the bar holds; a story's own teaser text (a shorter headline for the front) keeps that from
-    /// happening. No teaser is ever cut short with an ellipsis.
-    func teaserSetting(_ teased: [Article]) -> TeaserSetting {
-        typealias F = HouseStyle.Front
-        func fits(_ t: TeaserSetting) -> Bool {
-            t.top + t.height <= F.nameplate.minY - 1 && !zip(teased, F.teaserColumns).contains { a, col in
-                height(of: Self.teaser(a.teaserHeadline, size: t.size, lineHeight: t.lineHeight), width: col.width) > t.height - 1
-            }
-        }
-        var size: CGFloat = 16
-        var last: TeaserSetting?
-        while size >= 11 {
-            for lines in 2...4 {
-                let t = TeaserSetting(size: size, lines: lines, lineHeight: lines == 2 ? 1.21 : 1.15, top: lines == 2 ? F.teaserTop : F.teaserTopThreeLines)
-                guard t.top + t.height <= F.nameplate.minY - 1 else { break }
-                last = t
-                if fits(t) { return t }
-            }
-            size -= 0.5
-        }
-        return last ?? TeaserSetting(size: 11, lines: 3, lineHeight: 1.15, top: F.teaserTopThreeLines)
-    }
-
-    private func folio(_ issue: Issue, number: Int, section: String, into cp: ComposedPage) {
-        let df = DateFormatter()
-        df.dateFormat = "EEEE, MMMM d, yyyy"
-        let baseline: CGFloat = 48.6
-        cp.ops.append(.line(CGPoint(x: 40.7, y: 53.3), CGPoint(x: 760.7, y: 53.3), 0.5, HouseStyle.ink))
-        cp.ops.append(Self.label("poly.rpi.edu", face: "Raleway-Bold", size: 12, .left(40.3), baseline: baseline))
-        cp.ops.append(Self.label(df.string(from: issue.date), face: "Raleway-Bold", size: 12, .center(HouseStyle.page.width / 2), baseline: baseline))
-        cp.ops.append(Self.label(section.isEmpty ? "\(number)" : "\(section)  •  \(number)", face: "Raleway-Bold", size: 12, .right(760.7), baseline: baseline))
-    }
-
     // MARK: the issue
 
-    struct Obstacles { var geoms: [Inset.ID: InsetGeometry]; var wrap: [CGRect] }
+    struct Obstacles {
+        var geoms: [Inset.ID: InsetGeometry]
+        var wrap: [CGRect]                                   // pictures, pull quotes, ads and placed components, padded
+        var components: [PlacedComponent.ID: CGRect] = [:]   // each placed component's padded frame, also in `wrap`
+        var pictures: [CGRect] = []                          // `wrap` without the components
+        var componentOrder: [PlacedComponent.ID] = []        // bottom to top, as drawn
+        /// Components whose frames set a story (phase 7): a block keeps clear of one only where it overlaps it, as
+        /// of a block lying on it; its pictures are in `wrap` as pictures. And their stories' heads, for lining up
+        /// a neighbour's byline (`alignedBodyTops`).
+        var storyComponents: [CGRect] = []
+        var storyHeads: [StoryHead] = []
+    }
 
     func obstacles(_ page: PageLayout, articles: [Article.ID: Article]) -> Obstacles {
         var geoms: [Inset.ID: InsetGeometry] = [:]
@@ -1274,19 +1315,35 @@ final class Composer {
         for inset in page.insets {
             guard let g = geometry(inset, inset.article.flatMap { articles[$0] }, inset.extra.flatMap { extras[$0] }) else { continue }
             geoms[inset.id] = g
-            if inset.kind != .teaser { wrap.append(Self.wrap(g.full)) }
+            wrap.append(Self.wrap(g.full))
         }
-        return Obstacles(geoms: geoms, wrap: wrap)
+        let pictures = wrap
+        var components: [PlacedComponent.ID: CGRect] = [:]
+        var storyComponents: [CGRect] = [], heads: [StoryHead] = []
+        for p in page.components {                           // a placed component is an obstacle like a picture
+            let w = Self.wrap(p.frame.rect)
+            components[p.id] = w
+            if let s = storyShape(p, articles: articles) {   // ...unless it sets a story: then as a block, and its pictures
+                wrap += s.pictures
+                storyComponents.append(p.frame.rect)
+                heads += s.heads
+            } else {
+                wrap.append(w)
+            }
+        }
+        return Obstacles(geoms: geoms, wrap: wrap, components: components, pictures: pictures, componentOrder: page.components.map(\.id),
+                         storyComponents: storyComponents, storyHeads: heads)
     }
 
     /// What a block must keep clear of: pictures, and blocks lying on top of it.
     func avoid(for b: StoryBlock, on page: PageLayout, _ obs: Obstacles) -> [CGRect] {
         let z = page.stories.firstIndex { $0.id == b.id } ?? 0
         let above = page.stories.dropFirst(z + 1).map(\.frame.rect).filter { $0.intersects(b.frame.rect) }.map(Self.wrapBlock)
-        return obs.wrap + above
+        return obs.wrap + above + obs.storyComponents.filter { $0.intersects(b.frame.rect) }.map(Self.wrapBlock)
     }
 
-    typealias StoryBlockSpec = (frame: CGRect, columns: Int, headlineSize: CGFloat, avoid: [CGRect], continuedFrom: Int?, jumpTo: Int?, bylineColumns: Int, bodyTop: CGFloat?)
+    typealias StoryBlockSpec = (frame: CGRect, columns: Int, headlineSize: CGFloat, avoid: [CGRect], continuedFrom: Int?, jumpTo: Int?, bylineColumns: Int, bodyTop: CGFloat?,
+                                gutter: CGFloat, bodyOnly: Bool)
 
     /// A jump carrying fewer lines than this (about two inches of a column) is a sliver.
     static let minimumJump = 10
@@ -1321,7 +1378,7 @@ final class Composer {
     var stopped = false
 
     private func measurer(_ a: Article, blocks: [StoryBlockSpec]) -> (Fit) -> Measure {
-        let geoms = blocks.map { blockGeometry(a, frame: $0.frame, columns: $0.columns, headlineSize: $0.headlineSize, avoid: $0.avoid, bylineColumns: $0.bylineColumns, bodyTop: $0.bodyTop, draw: false) }
+        let geoms = blocks.map { blockGeometry(a, frame: $0.frame, columns: $0.columns, headlineSize: $0.headlineSize, avoid: $0.avoid, bylineColumns: $0.bylineColumns, bodyTop: $0.bodyTop, draw: false, gutter: $0.gutter, bodyOnly: $0.bodyOnly) }
         return { fit in
             if self.stopped || self.shouldStop?() == true {
                 self.stopped = true
@@ -1335,7 +1392,8 @@ final class Composer {
             var cursor = 0
             for (b, g) in zip(blocks, geoms) {
                 let r = self.setBlock(a, frame: b.frame, columns: b.columns, headlineSize: b.headlineSize, start: cursor,
-                                      continuedFrom: b.continuedFrom, jumpTo: b.jumpTo, avoid: b.avoid, fit: fit, bylineColumns: b.bylineColumns, bodyTop: b.bodyTop, geometry: g, into: nil)
+                                      continuedFrom: b.continuedFrom, jumpTo: b.jumpTo, avoid: b.avoid, fit: fit, bylineColumns: b.bylineColumns, bodyTop: b.bodyTop, geometry: g,
+                                      gutter: b.gutter, bodyOnly: b.bodyOnly, into: nil)
                 cursor = r.end; m.used += r.used; m.room += r.room; m.overset = r.oversetLines
                 m.perBlock.append((r.used, r.room))
             }
@@ -1472,6 +1530,7 @@ final class Composer {
     /// whose fit isn't known yet is set at its last one and its page marked provisional, for the screen.
     func compose(_ issue: Issue, exact: Bool = true) -> [ComposedPage] {
         let t0 = Date()
+        componentSource = issue
         var fullFits = 0, quickFits = 0, composedPages = 0, memoHit = false
         defer {
             if Thread.isMainThread { Self.stats.composes += 1; Self.stats.composeMs += Date().timeIntervalSince(t0) * 1000 }
@@ -1488,9 +1547,13 @@ final class Composer {
         guard let layout = issue.layout else { fits = [:]; settings = [:]; memo = [:]; return [] }
         let articles = Dictionary(issue.articles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         extras = Dictionary(issue.extras.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // body and whole-story frames in placed components set like story blocks, in the component's columns
+        let componentBlocks = layout.pages.map { componentBlocks(on: $0, issue: issue, pageColumns: layout.columns, articles: articles) }
+        let inComponent = Dictionary(componentBlocks.flatMap { $0 }.map { ($0.block.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let orders = layout.pages.enumerated().map { PageLayout.readingOrder($1.stories + componentBlocks[$0].map(\.block)) }
         var appearances: [Article.ID: [(page: Int, block: StoryBlock.ID)]] = [:]
-        for (i, p) in layout.pages.enumerated() {
-            for b in p.readingOrder { appearances[b.article, default: []].append((i + 1, b.id)) }
+        for i in layout.pages.indices {
+            for b in orders[i] { appearances[b.article, default: []].append((i + 1, b.id)) }
         }
         let firstPage = appearances.mapValues { $0[0].page }
         var links: [StoryBlock.ID: (from: Int?, to: Int?)] = [:]
@@ -1505,7 +1568,10 @@ final class Composer {
         var specs: [Article.ID: [(page: Int, block: StoryBlock, avoid: [CGRect], top: CGFloat?)]] = [:]
         let aligned = layout.pages.enumerated().map { alignedBodyTops($1, articles: articles, obstacles[$0]) }
         for (i, page) in layout.pages.enumerated() {
-            for b in page.readingOrder { specs[b.article, default: []].append((i, b, avoid(for: b, on: page, obstacles[i]), aligned[i][b.id])) }
+            for b in orders[i] {
+                let av = inComponent[b.id].map { avoid(forComponentBlock: $0, obstacles[i]) } ?? avoid(for: b, on: page, obstacles[i])
+                specs[b.article, default: []].append((i, b, av, aligned[i][b.id]))
+            }
         }
         var storyFits: [Article.ID: Fit] = [:]
         var infos: [Article.ID: FitInfo] = [:]
@@ -1516,13 +1582,15 @@ final class Composer {
             h.combine(a); h.combine(layout.columns)
             for (p, b, av, top) in blocks {
                 h.combine(p); h.combine(b); h.combine(links[b.id]?.from); h.combine(links[b.id]?.to); h.combine(top)
+                h.combine(inComponent[b.id]?.gutter); h.combine(inComponent[b.id]?.bodyOnly)
                 for r in av { h.combine(r.minX); h.combine(r.minY); h.combine(r.width); h.combine(r.height) }
             }
             let key = h.finalize()
             // a quick (mid-drag) fit is good for the same state while the drag lasts; the full search replaces it after
             if let c = fitCache[id], c.key == key, !(c.quick && !deferFits) { storyFits[id] = c.fit; infos[id] = c.info; continue }
             let specs = blocks.map {
-                ($0.block.frame.rect, $0.block.columns, $0.block.headlineSize, $0.avoid, links[$0.block.id]?.from, links[$0.block.id]?.to, $0.block.bylineColumns, $0.top)
+                ($0.block.frame.rect, $0.block.columns, $0.block.headlineSize, $0.avoid, links[$0.block.id]?.from, links[$0.block.id]?.to, $0.block.bylineColumns, $0.top,
+                 inComponent[$0.block.id]?.gutter ?? HouseStyle.gutter, inComponent[$0.block.id]?.bodyOnly ?? false)
             }
             if background, let worker {
                 // set it at its last fit for now; the exact one is worked out off the main thread
@@ -1551,15 +1619,18 @@ final class Composer {
 
         for (i, page) in layout.pages.enumerated() {
             let number = i + 1
-            let blocks = page.readingOrder
+            let blocks = orders[i]
             var h = Hasher()
             h.combine(page); h.combine(number); h.combine(layout.columns)
+            if !page.components.isEmpty { h.combine(issue.componentVersions) }
             for b in blocks {
                 h.combine(articles[b.article]); h.combine(cursors[b.article] ?? 0)
                 h.combine(links[b.id]?.from); h.combine(links[b.id]?.to); h.combine(storyFits[b.article]?.key)
             }
             for s in page.insets { h.combine(s.article.flatMap { articles[$0] }); h.combine(s.extra.flatMap { extras[$0] }) }
-            for t in page.teasers { h.combine(articles[t]); h.combine(firstPage[t]) }
+            // what a component's frames show: a headline, caption, picture or ad not set in any block on the page
+            for c in page.components { for f in c.fills { h.combine(f.article.flatMap { articles[$0] }); h.combine(f.extra.flatMap { extras[$0] }) } }
+            for c in page.components { for f in c.fills { h.combine(f.article.flatMap { firstPage[$0] }) } }     // a teaser's "Page 5"
             let pageProvisional = blocks.contains { provisional.contains($0.article) }
             h.combine(pageProvisional)
             h.combine(issue.date); h.combine(issue.volume); h.combine(issue.edition)
@@ -1577,27 +1648,22 @@ final class Composer {
             composedPages += 1
             cp.incoming = cursors
             var desks: [String] = []
-            for b in blocks {
-                if let d = articles[b.article]?.desk.rawValue, !desks.contains(d) { desks.append(d) }
+            for id in blocks.map(\.article) + componentStories(on: page, issue: issue, pageColumns: layout.columns) {
+                if let d = articles[id]?.desk.rawValue, !desks.contains(d) { desks.append(d) }
             }
             // the folio names the desk when the page is one desk's; a mixed page carries just its number
             cp.section = desks.count == 1 ? desks[0] : (desks.isEmpty ? "News" : "")
-            if page.isFront {
-                frontMatter(issue, page, articles: articles, firstPage: firstPage, into: cp)
-            } else {
-                folio(issue, number: number, section: cp.section, into: cp)
-            }
-
             let obs = obstacles[i]
+            drawComponents(page, issue: issue, number: number, pageColumns: layout.columns, articles: articles, firstPage: firstPage, into: cp)
             for inset in page.insets {
                 guard let g = obs.geoms[inset.id] else { continue }
                 cp.insetFrames[inset.id] = g.full
                 cp.pictureFrames[inset.id] = g.picture
                 switch inset.kind {
-                case .photo, .teaser:
+                case .photo:
                     let path = inset.article.flatMap { articles[$0] }?.photos.first(where: { $0.id == inset.photo })?.path ?? ""
                     if let img = image(path) {
-                        cp.ops.append(.image(img, g.picture, inset.kind == .teaser ? 0 : HouseStyle.photoOutline, inset.focus))
+                        cp.ops.append(.image(img, g.picture, HouseStyle.photoOutline, inset.focus))
                     } else {
                         cp.ops.append(.missing(g.picture))
                     }
@@ -1605,6 +1671,7 @@ final class Composer {
                 case .extra:
                     if let e = inset.extra.flatMap({ extras[$0] }), let img = image(e.path) {
                         cp.ops.append(.fitted(img, g.picture))
+                        cp.ops.append(.frame(g.picture, HouseStyle.photoOutline, HouseStyle.ink))     // the house hairline, as a photo has
                     } else {
                         cp.ops.append(.missing(g.picture))
                     }
@@ -1619,16 +1686,19 @@ final class Composer {
             for b in blocks {
                 guard let a = articles[b.article] else { continue }
                 let link = links[b.id]
+                let inside = inComponent[b.id]
                 let r = setBlock(a, frame: b.frame.rect, columns: b.columns, headlineSize: b.headlineSize,
                                  start: cursors[b.article] ?? 0, continuedFrom: link?.from, jumpTo: link?.to,
-                                 avoid: avoid(for: b, on: page, obs), fit: storyFits[b.article] ?? .neutral, bylineColumns: b.bylineColumns,
-                                 bodyTop: aligned[i][b.id], into: cp)
+                                 avoid: inside.map { avoid(forComponentBlock: $0, obs) } ?? avoid(for: b, on: page, obs),
+                                 fit: storyFits[b.article] ?? .neutral, bylineColumns: b.bylineColumns,
+                                 bodyTop: aligned[i][b.id], gutter: inside?.gutter ?? HouseStyle.gutter, bodyOnly: inside?.bodyOnly ?? false, into: cp)
                 cursors[b.article] = r.end
                 out[b.article] = r.end
+                if let inside { cp.componentBlockResults[inside.placed, default: [:]][inside.frame] = r; continue }
                 cp.storyFrames[b.id] = b.frame.rect
                 cp.blockResults[b.id] = r
             }
-            for b in blocks {
+            for b in blocks where inComponent[b.id] == nil {
                 guard let r = cp.blockResults[b.id], let a = articles[b.article] else { continue }
                 let f = b.frame.rect
                 if r.used == 0, r.start >= r.total, r.total > 0 {
@@ -1639,10 +1709,14 @@ final class Composer {
                     cp.blanks.append(ComposedPage.Blank(at: CGPoint(x: f.maxX, y: f.maxY), lines: r.empty, story: a.plainHeadline))
                 }
             }
-            for rule in Self.storyRules(page, results: cp.blockResults, around: obs.geoms.values.map(\.full)) {
+            // the stories set in components' frames take part as the blocks they were (phase 7)
+            let inFrames = ruleBlocks(on: page, cp, issue: issue, articles: articles)
+            var rulePage = page
+            rulePage.stories += inFrames.blocks
+            for rule in Self.storyRules(rulePage, results: cp.blockResults.merging(inFrames.results) { a, _ in a }, around: obs.geoms.values.map(\.full) + inFrames.art) {
                 cp.ops.append(.line(rule.from, rule.to, HouseStyle.storyRule, HouseStyle.ink))
             }
-            cp.holes = Self.holes(on: page, covered: page.stories.map(\.frame.rect) + obs.geoms.values.map(\.full), grid: layout.grid)
+            cp.holes = Self.holes(on: page, covered: page.stories.map(\.frame.rect) + obs.geoms.values.map(\.full) + page.components.map(\.frame.rect), grid: layout.grid)
             pageCache[page.id] = (key, cp, out)
             result.append(cp)
         }

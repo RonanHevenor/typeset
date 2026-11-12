@@ -30,8 +30,30 @@ enum HouseStyle {
 
     // MARK: faces
 
-    static func font(_ name: String, _ size: CGFloat) -> NSFont { NSFont(name: name, size: size) ?? .systemFont(ofSize: size) }
+    static func font(_ name: String, _ size: CGFloat) -> NSFont {
+        FontCheck.resolve(name).flatMap { NSFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
+    }
     static var bodyFont: NSFont { font("MinionPro-Regular", bodySize) }
+
+    /// The italic of a face, for *italic* in a field: the family's italic, or its roman inside type that is already
+    /// italic (a byline title, a teaser, a credit's paper name). Raleway has no italic bundled: it slants instead
+    /// (InDesign gets the real italic, see IDMLExport.fontStyle).
+    static func italic(_ f: NSFont) -> NSFont {
+        let pairs = ["MinionPro-Regular": "MinionPro-It", "MinionPro-It": "MinionPro-Regular", "MinionPro-Medium": "MinionPro-It",
+                     "MinionPro-Bold": "MinionPro-BoldIt", "MinionPro-BoldIt": "MinionPro-Bold",
+                     "UtopiaStd-SemiboldSubh": "UtopiaStd-BoldIt", "UtopiaStd-BoldIt": "UtopiaStd-SemiboldSubh",
+                     "MyriadPro-It": "MyriadPro-Regular", "MyriadPro-Regular": "MyriadPro-It"]
+        if let n = pairs[f.fontName], let g = NSFont(name: n, size: f.pointSize) { return g }
+        let d = f.fontDescriptor.withSymbolicTraits(f.fontDescriptor.symbolicTraits.union(.italic))
+        if let g = NSFont(descriptor: d, size: f.pointSize), g.fontDescriptor.symbolicTraits.contains(.italic), g.familyName == f.familyName { return g }
+        return oblique(f)
+    }
+
+    /// A face slanted 11°, for one with no italic.
+    static func oblique(_ f: NSFont) -> NSFont {
+        let m = AffineTransform(m11: 1, m12: 0, m21: 0.2, m22: 1, tX: 0, tY: 0)
+        return NSFont(descriptor: f.fontDescriptor.addingAttributes([.matrix: m]), size: f.pointSize) ?? f
+    }
 
     static func headlineSize(columns: Int) -> CGFloat {
         switch columns { case ...1: 28; case 2: 30; default: 36 }
@@ -45,7 +67,7 @@ enum HouseStyle {
     static let bylineLeading: CGFloat = 14.3                  // each further line of names
     static let kickerFace = "Raleway-Bold"                    // small capitals over the headline, as the Times sets a label
     static let kickerSize: CGFloat = 10
-    static let kickerHeight: CGFloat = 18                     // the label, its short rule, and the air below
+    static let kickerHeight: CGFloat = 18                     // the label and the air below (where its short rule was)
     static let storyRule: CGFloat = 0.5                       // the hairline between stories that touch
     static let photoOutline: CGFloat = 0.75                   // stroked inside the picture's frame
     static let pullQuoteRule: CGFloat = 0.5                   // the box around a pull quote, stroked inside
@@ -59,11 +81,24 @@ enum HouseStyle {
         static let nameplate = CGRect(x: 37.7, y: 129.1, width: 729, height: 117.6)
         static let teaserTop: CGFloat = 76.5                   // the teaser headlines, under the bar
         static let teaserTopThreeLines: CGFloat = 70           // started higher when a headline takes three lines
+        static let teaserLabelInset: CGFloat = 4.5             // "Page 5" in the bar: in from the column's left edge
+        static let teaserLabelBaseline: CGFloat = 62.8         // and its baseline
         static let datelineRight: CGFloat = 756
         static let datelineBaseline: CGFloat = 234.7
         static let leadTop: CGFloat = 251.6
         static let leadBottom: CGFloat = 735
         static let secondTop: CGFloat = 738.9
+    }
+
+    // MARK: the folio on inside pages (the Folio component is built from these)
+
+    enum Folio {
+        static let left: CGFloat = 40.3                        // "poly.rpi.edu"
+        static let ruleLeft: CGFloat = 40.7
+        static let right: CGFloat = 760.7                      // the desk and page number end here, and the rule
+        static let rule: CGFloat = 53.3
+        static let ruleWidth: CGFloat = 0.5
+        static let baseline: CGFloat = 48.6
     }
 
     /// Dates and figures that shouldn't break across lines: "October 30th", "Nov. 12", "3 p.m.", "No. 7".
@@ -103,7 +138,7 @@ enum HouseStyle {
 
     /// The keyword for "See ROBOTICS, Page 7." — the first word of the headline that carries meaning.
     /// What the last block of an unfinished story ends with.
-    static let onlineLine = "Read the rest at poly.rpi.edu."
+    static var onlineLine: String { Paper.onlineLine }    // "Read the rest at <the paper's website>."
 
     static func jumpWord(_ headline: String) -> String {
         let skip: Set<String> = ["a", "an", "the", "of", "and", "or", "for", "to", "in", "on", "at", "by", "with",

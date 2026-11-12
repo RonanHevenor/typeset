@@ -10,6 +10,12 @@ enum SelfTest {
             FileHandle.standardError.write("set GALLEY_DATA_DIR to a scratch folder\n".data(using: .utf8)!)
             return 1
         }
+        // the checks are written against a real issue and its pictures, which aren't in the repository
+        guard Bundle.main.url(forResource: "seed-issue", withExtension: "json") != nil,
+              Bundle.main.resourceURL.map({ FileManager.default.fileExists(atPath: $0.appendingPathComponent("SeedMedia").path) }) == true else {
+            FileHandle.standardError.write("the self-tests need a seed issue: Resources/Private/seed-issue.json and Resources/Private/SeedMedia, bundled by ./build.sh\n".data(using: .utf8)!)
+            return 2
+        }
         NSApplication.shared.setActivationPolicy(.prohibited)
         FontLoader.registerBundledFonts()
         var failures = 0
@@ -52,7 +58,7 @@ enum SelfTest {
                 check("  unknown desk reads as News", issue.articles[0].desk == .news)
                 check("  only the broken photo dropped", issue.articles[1].photos.count == seed.articles[1].photos.count)
                 let p = issue.layout?.pages.first
-                check("  older layout kept, missing keys defaulted", p?.stories.count == 1 && p?.isFront == false && p?.teasers == []
+                check("  older layout kept, missing keys defaulted", p?.stories.count == 1 && p?.isFront == false && p?.legacyTeasers == []
                       && p?.stories.first?.columns == 1, "pages \(issue.layout?.pages.count ?? 0)")
                 check("  unreadable inset dropped, readable one kept", p?.insets.count == 1)
             }
@@ -99,7 +105,7 @@ enum SelfTest {
         // 6. nudging a block at the page edge moves its pictures only as far as the block
         if let layout = store.issue.layout,
            let (pi, b) = layout.pages.enumerated().lazy.compactMap({ (i, p) -> (Int, StoryBlock)? in
-               p.stories.first { b in p.insets.contains { $0.article == b.article && $0.kind != .teaser } }.map { (i, $0) } }).first {
+               p.stories.first { b in p.insets.contains { $0.article == b.article } }.map { (i, $0) } }).first {
             let pinned = CGRect(x: HouseStyle.page.width - b.frame.w, y: b.frame.y, width: b.frame.w, height: b.frame.h)
             let shift = pinned.minX - b.frame.x
             store.edit("Test") {
@@ -184,7 +190,7 @@ enum SelfTest {
         // 11. a labelled submission: fields read, unused ones dropped, desk from the kicker, Senior Reporters by default
         do {
             let sub = """
-            Author: Miguel Vazquez, Pax Young
+            Author: Marcus Delgado, Ava Brook
             Title: Rensselaer loses both games to Maine in back-to-back matches
             Kicker: Women’s Hockey
             Summary: Rensselaer women’s hockey struggled as they lost to the University of Maine 3-5 and 1-3.
@@ -200,15 +206,15 @@ enum SelfTest {
             let a = SmartPaste.article(from: paras, staff: store.staff, desk: .news)
             check("a labelled submission is read field by field",
                   a?.headline == "Rensselaer loses both games to Maine in back-to-back matches"
-                    && a?.author == "Miguel Vazquez and Pax Young" && a?.authorTitle == "Senior Reporters"
+                    && a?.author == "Marcus Delgado and Ava Brook" && a?.authorTitle == "Senior Reporters"
                     && a?.desk == .sports && a?.body.count == 5 && a?.body.first?.hasPrefix("Rensselaer started") == true
                     && a?.body.contains { $0.contains("Summary") || $0.contains("Kicker") } == false,
                   a.map { "\($0.desk.rawValue) | \($0.author) | \($0.authorTitle) | \($0.body.count) paras" } ?? "nil")
-            let op = SmartPaste.article(from: ["Author: Pax Young", "Kicker: Opinion", "Title: Fix the shuttle", "Article:", "The shuttle is late."],
+            let op = SmartPaste.article(from: ["Author: Ava Brook", "Kicker: Opinion", "Title: Fix the shuttle", "Article:", "The shuttle is late."],
                                         staff: store.staff, desk: .news)
             check("an opinion submission gets no default title", op?.desk == .opinion && op?.authorTitle == "",
                   op.map { "\($0.desk.rawValue) | \($0.authorTitle)" } ?? "nil")
-            let solo = SmartPaste.article(from: ["Title: Union budget passes", "By: Pax Young", "Body: The Senate voted."],
+            let solo = SmartPaste.article(from: ["Title: Union budget passes", "By: Ava Brook", "Body: The Senate voted."],
                                           staff: store.staff, desk: .news)
             check("a news submission defaults to Senior Reporter", solo?.authorTitle == "Senior Reporter" && solo?.desk == .news)
         }
@@ -260,9 +266,9 @@ enum SelfTest {
 
         // 14. bylines wrap, titles italicise inside headlines, dates hold together, kickers come through
         do {
-            let lines = Composer.bylineLines("Riley Sobel, Demetrios Skordas and Connor Grant", width: 235)
-            check("a long shared byline wraps inside its column", lines.count >= 2 && lines.joined(separator: " ") == "Riley Sobel, Demetrios Skordas and Connor Grant", lines.joined(separator: " | "))
-            var a = Article(); a.author = "Riley Sobel, Demetrios Skordas and Connor Grant"
+            let lines = Composer.bylineLines("Casey Moore, Nikolaos Petridis and Jordan Hayes", width: 235)
+            check("a long shared byline wraps inside its column", lines.count >= 2 && lines.joined(separator: " ") == "Casey Moore, Nikolaos Petridis and Jordan Hayes", lines.joined(separator: " | "))
+            var a = Article(); a.author = "Casey Moore, Nikolaos Petridis and Jordan Hayes"
             check("a wrapped byline is taller by a line of names",
                   Composer.bylineHeight(a, width: 235) == HouseStyle.bylineHeight + CGFloat(lines.count - 1) * HouseStyle.bylineLeading
                     && Composer.bylineHeight(a, width: 729) == HouseStyle.bylineHeight)
@@ -270,8 +276,8 @@ enum SelfTest {
             let italicRuns = (0..<head.length).filter { ((head.attribute(.font, at: $0, effectiveRange: nil) as? NSFont)?.fontName ?? "").contains("It") }.count
             check("a title inside a headline is set in the italic headline face", head.string == "Dungeon Crawler Carl really is that good" && italicRuns == 20, "\(italicRuns) italic characters")
             check("dates and times hold together", HouseStyle.keepTogether("Union College on October 30th. At 3 p.m. on Nov. 12, No. 7") == "Union College on October\u{00A0}30th. At 3\u{00A0}p.m. on Nov.\u{00A0}12, No.\u{00A0}7")
-            let sub = SmartPaste.article(from: ["Author: Pax Young", "Kicker: Women’s Hockey", "Title: Maine sweeps", "Article:", "Text."], staff: [], desk: .news)
-            let bare = SmartPaste.article(from: ["Author: Pax Young", "Kicker: Sports", "Title: Maine sweeps", "Article:", "Text."], staff: [], desk: .news)
+            let sub = SmartPaste.article(from: ["Author: Ava Brook", "Kicker: Women’s Hockey", "Title: Maine sweeps", "Article:", "Text."], staff: [], desk: .news)
+            let bare = SmartPaste.article(from: ["Author: Ava Brook", "Kicker: Sports", "Title: Maine sweeps", "Article:", "Text."], staff: [], desk: .news)
             check("a kicker is kept, a bare desk name isn't", sub?.kicker == "Women’s Hockey" && bare?.kicker == "" && bare?.desk == .sports, "\(sub?.kicker ?? "nil") | \(bare?.kicker ?? "nil")")
             var k = Article(); k.headline = "Head"; k.kicker = "News Analysis"
             check("a kicker takes its band above the headline",
@@ -365,23 +371,20 @@ enum SelfTest {
             }
         }
 
-        // 19. a long teaser headline gets a third line, never an ellipsis
-        do {
-            var long = Article(); long.headline = "Rensselaer loses both games to Maine in back-to-back matches"
-            var short = Article(); short.headline = "Pipe bursts in CBIS"
-            let t = store.composer.teaserSetting([long, short, short])
-            let col = HouseStyle.Front.teaserColumns[0]
-            let needed = store.composer.height(of: Composer.teaser(long.teaserHeadline, size: t.size, lineHeight: t.lineHeight), width: col.width)
-            check("a long teaser headline sets whole, clear of the nameplate, never with an ellipsis",
-                  needed <= t.height - 1 && t.top + t.height <= HouseStyle.Front.nameplate.minY - 1,
-                  String(format: "%.1f pt, %d lines, needs %.1f, ends %.1f", t.size, t.lines, needed, t.top + t.height))
-            var medium = Article(); medium.headline = "Engineers outpaced by the Colonials"
-            let m = store.composer.teaserSetting([medium, short, short])
-            check("a headline of a line or two keeps 16 pt", m.size == 16, String(format: "%.1f pt, %d lines", m.size, m.lines))
-            long.teaser = "Maine sweeps women’s hockey"
-            let s = store.composer.teaserSetting([long, short, short])
-            check("a story's own teaser text keeps the house size", s.size == 16 && s.lines == 2, String(format: "%.1f pt, %d lines", s.size, s.lines))
-        }
+        files(check, data: data)
+        components(check, store: store, data: data)                       // SelfTest+components.swift
+        // 14. canvas interaction (phase 2): the hit test and the pointer state machine, in SelfTest+canvas.swift
+        canvasChecks(store) { check($0, $1, $2) }
+        canvasViewChecks(store) { check($0, $1, $2) }      // the page views, with mouse events: SelfTest+canvasViews.swift
+        header(check, store: store, data: data)                           // SelfTest+header.swift (phase 4: Header, Folio, teasers)
+        placingChecks(store, data: data) { check($0, $1, $2) }            // SelfTest+placing.swift (phase 5: components on the page)
+        templates(check, store: store, data: data)                        // SelfTest+templates.swift (phase 8: templates)
+        templateFixes(check, store: store, data: data)                    // SelfTest+templateFixes.swift (phase 8 review fixes)
+        editorChecks(store, data: data) { check($0, $1, $2) }             // SelfTest+editor.swift (phase 6: the component editor)
+        editorFixChecks { check($0, $1, $2) }                             // SelfTest+editorFixes.swift (phase 6 review fixes)
+        inlineChecks(store, data: data) { check($0, $1, $2) }             // SelfTest+inline.swift (phase 7: multi-select, in place)
+        makeComponentChecks(store, data: data) { check($0, $1, $2) }      // SelfTest+make.swift (phase 7: Make Component…)
+        makeFixesChecks(store, data: data) { check($0, $1, $2) }          // SelfTest+makeFixes.swift (phase 7 review fixes)
 
         print(failures == 0 ? "all checks passed" : "\(failures) check(s) failed")
         return failures == 0 ? 0 : 1

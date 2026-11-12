@@ -3,26 +3,30 @@ import SwiftUI
 /// The window: three steps — gather the stories, rank them, then the generated pages.
 struct ContentView: View {
     @Environment(IssueStore.self) private var store
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Group {
-            switch store.issue.stage {
+            switch store.isEditingTemplate ? .pages : store.issue.stage {
             case .stories: StoriesView()
             case .priority: PriorityScreen()
             case .pages: PagesScreen()
             }
         }
-        .navigationTitle(store.issue.publication)
-        .navigationSubtitle(subtitle)
+        .navigationTitle(store.documentTitle)
+        .background(DocumentWindowState(url: store.fileURL, edited: store.isEdited))
+        .navigationSubtitle((store.isEdited ? "Edited · " : "") + subtitle)
         .toolbar { toolbar }
         .alert("Couldn't open the saved issue", isPresented: Binding(get: { store.loadProblem != nil }, set: { if !$0 { store.loadProblem = nil } })) {
             Button("OK") { store.loadProblem = nil }
         } message: {
             Text(store.loadProblem ?? "")
         }
+        .onAppear { if Setup.shared.shouldOpenOnLaunch { openWindow(id: "setup") } }
     }
 
     private var subtitle: String {
+        if store.isEditingTemplate { return "Template · \(store.issue.layout?.pages.count ?? 0) pages" }
         if store.issue.stage == .pages, let l = store.issue.layout {
             return "\(l.pages.count) pages · \(l.columns) columns · \(Int(l.charsPerLine.rounded())) characters per line"
         }
@@ -31,12 +35,12 @@ struct ContentView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if store.isEditingTemplate {
+            TemplateToolbar()                                     // the template editor has no Content or Priority step
+        } else {
+        ToolbarItem(placement: .navigation) { MissingFontsButton() }
         ToolbarItem(placement: .principal) {
-            Picker("Step", selection: Binding(get: { store.issue.stage }, set: { store.go(to: $0) })) {
-                ForEach(Stage.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            StepSwitcher(selection: store.issue.stage) { store.go(to: $0) }
             .frame(width: 270)
             .help("Stories, then priority, then pages")
         }
@@ -44,6 +48,7 @@ struct ContentView: View {
         case .stories: StoriesToolbar()
         case .priority: PriorityToolbar()
         case .pages: PagesToolbar()
+        }
         }
     }
 }
@@ -56,19 +61,21 @@ struct StoriesToolbar: ToolbarContent {
                 Label("Paste Article", systemImage: "doc.on.clipboard")
             }
             .help("Paste a whole story — headline and byline are detected (⇧⌘V)")
-            Button { store.addFromLinkPrompt() } label: {
-                Label("Add from Link", systemImage: "link")
-            }
-            .help("Add a story from its poly.rpi.edu link: text, byline and photos (⌘L)")
-            .disabled(store.webWork != nil)
-            if let work = store.webWork {
-                ProgressView().controlSize(.small).help(work)
-            } else {
-                Button { store.updateFromWebsite() } label: {
-                    Label("Update from Website", systemImage: "arrow.triangle.2.circlepath")
+            if PolyWeb.enabled {
+                Button { store.addFromLinkPrompt() } label: {
+                    Label("Add from Link", systemImage: "link")
                 }
-                .help("Refresh every story's text and photos from poly.rpi.edu (⇧⌘U)")
-                .disabled(store.issue.articles.isEmpty)
+                .help("Add a story from its poly.rpi.edu link: text, byline and photos (⌘L)")
+                .disabled(store.webWork != nil)
+                if let work = store.webWork {
+                    ProgressView().controlSize(.small).help(work)
+                } else {
+                    Button { store.updateFromWebsite() } label: {
+                        Label("Update from Website", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .help("Refresh every story's text and photos from poly.rpi.edu (⇧⌘U)")
+                    .disabled(store.issue.articles.isEmpty)
+                }
             }
             Button { store.newArticle() } label: {
                 Label("New Article", systemImage: "square.and.pencil")
@@ -145,7 +152,7 @@ struct PagesToolbar: ToolbarContent {
 extension View {
     /// The window's main action for the current step.
     @ViewBuilder func prominent() -> some View {
-        if #available(macOS 26, *) { buttonStyle(.glassProminent) } else { buttonStyle(.borderedProminent) }
+        buttonStyle(RainbowProminentStyle())
     }
 }
 
@@ -180,14 +187,14 @@ struct SidebarView: View {
 
     var body: some View {
         @Bindable var store = store
-        let status: [Article.ID: IssueStore.StoryStatus] = store.issue.layout == nil ? [:] : store.storyStatus()
+        let status: [Article.ID: IssueStore.StoryStatus] = store.issue.paperNotGenerated ? [:] : store.storyStatus()
         List(selection: $store.selection) {
             ForEach(Desk.allCases) { desk in
                 let items = store.articles(on: desk)
                 if !items.isEmpty {
                     Section {
                         ForEach(items) { a in
-                            ArticleRow(article: a, pages: store.issue.layout == nil ? nil : (status[a.id]?.pages ?? []))
+                            ArticleRow(article: a, pages: store.issue.paperNotGenerated ? nil : (status[a.id]?.pages ?? []))
                                 .tag(a.id)
                                 .contextMenu {
                                     Menu("Move to") {
@@ -254,11 +261,7 @@ struct IssueMasthead: View {
     var body: some View {
         Button { editing = true } label: {
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text("the").font(Theme.nameplate(13))
-                    Text("polytechnic").font(Theme.nameplate(27))
-                }
-                .foregroundStyle(Theme.nameplateRed)
+                Wordmark(size: 28)
                 Text(subtitle)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -317,7 +320,7 @@ struct ArticleRow: View {
                 }
             }
             HStack(spacing: 5) {
-                Text(article.author.isEmpty ? "No byline" : article.author)
+                Text(article.author.isEmpty ? "No byline" : Markup.plain(article.author))
                 Text("·")
                 Text("\(article.wordCount) words")
                 if !article.photos.isEmpty {
@@ -342,7 +345,7 @@ struct EmptyEditorView: View {
             Text("Paste a whole story with ⇧⌘V — the headline, byline and body are picked out for you.")
         } actions: {
             Button("Paste Article") { store.pasteArticle() }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(RainbowProminentStyle())
             Button("New Article") { store.newArticle() }
         }
     }

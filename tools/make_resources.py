@@ -92,21 +92,27 @@ def seed():
 
 def staff():
     md = open(os.path.join(ROOT, "staff-box.md")).read()
-    people = [{"name": "Meher Randeria", "role": "Editor in Chief"}]
+    people = []                      # the editor in chief, if the staff box leaves them out, goes in by hand
     for role, name, email in re.findall(r"^\| ([^|]+?) \| ([^|]+?) \| ([^|]+?) \|$", md, re.M):
         if role in ("Role", "---"): continue
         people.append({"name": name, "role": role})
     json.dump(people, open(os.path.join(RES, "staff.json"), "w"), indent=1)
 
 def icon():
-    """Ts, for typeset: the app's icon in the manner of Adobe's app tiles. A black rounded square at their
-    proportions (corner radius 18% of the tile), a capital and a lowercase letter set heavy at their cap height
-    and baseline (46% and 73% of the tile), the letters a left-to-right rainbow."""
+    """II, for Typeset 2: the app's icon in the manner of Adobe's app tiles. A black rounded square at their
+    proportions (corner radius 18% of the tile) and a tall Roman numeral II centred on it, with bars across its
+    top and bottom, the whole a left-to-right rainbow: 70% of the tile tall, its stems 3/4 the width of SF Pro's
+    I at weight 900. (Typeset 1's icon was "Ts", the s tucked under the T's arm; to set letters instead, as
+    T2 was: ICON_TEXT=T2 ICON_KERN=-0.03 ICON_BARS=0 ICON_HEIGHT=0.461.)"""
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
     S = 1024
     TILE = (100, 100, 924, 924)                       # macOS icon grid: 824 of 1024
     T = TILE[2] - TILE[0]
     FACE = tuple(json.loads(os.environ["ICON_FACE"])) if os.environ.get("ICON_FACE") else ("/System/Library/Fonts/SFNS.ttf", 0, 900)   # SF Pro at weight 900
+    TEXT = os.environ.get("ICON_TEXT", "II")          # the first character, then the rest set after it
+    KERN = float(os.environ.get("ICON_KERN", "1.0"))  # space between them, as a fraction of the first's width
+    HEIGHT = float(os.environ.get("ICON_HEIGHT", "0.70"))  # cap height, as a fraction of the tile
+    BARS = float(os.environ.get("ICON_BARS", "0.3"))   # a Roman numeral's bars: how far past the strokes, in stems
     RAINBOW = [(255, 59, 48), (255, 149, 0), (255, 204, 0), (52, 199, 89), (10, 132, 255), (175, 82, 222)]
 
     def font(size):
@@ -115,23 +121,48 @@ def icon():
             f.set_variation_by_axes([FACE[2] if a["name"] in (b"Weight", "Weight") else a["default"] for a in f.get_variation_axes()])
         return f
 
-    def letters(scale):
-        """The two letters as a mask at `scale` (render size / 1024), with the tile's cap height and baseline."""
+    def numeral(scale):
+        """II with a Roman numeral's bars across the top and bottom: the stems as wide as SF Pro's I at weight 900
+        and Adobe's cap height, as tall as ICON_HEIGHT, centred on the tile."""
         n = S * scale
-        cap = 0.461 * T * scale                       # cap height, as Adobe's
+        probe = font(1000)
+        ib = probe.getbbox("I")
+        heavy = (ib[2] - ib[0]) / (ib[3] - ib[1]) * 0.461 * T * scale
+        stem = float(os.environ.get("ICON_STEM", "0.75")) * heavy   # thinner than the face's I by ICON_STEM
+        gap, over = KERN * heavy, BARS * heavy
+        bar = float(os.environ.get("ICON_BAR_WEIGHT", "0.5")) * stem
+        h = HEIGHT * T * scale
+        width = 2 * stem + gap + 2 * over
+        cx, cy = (TILE[0] + T / 2) * scale, (TILE[1] + T / 2) * scale
+        x0, top = cx - width / 2, cy - h / 2
+        m = Image.new("L", (int(n), int(n)), 0)
+        d = ImageDraw.Draw(m)
+        d.rectangle((x0, top, x0 + width, top + bar), fill=255)
+        d.rectangle((x0, top + h - bar, x0 + width, top + h), fill=255)
+        d.rectangle((x0 + over, top, x0 + over + stem, top + h), fill=255)
+        d.rectangle((x0 + width - over - stem, top, x0 + width - over, top + h), fill=255)
+        return m, (x0, x0 + width)
+
+    def letters(scale):
+        """The two characters as a mask at `scale` (render size / 1024), with the tile's cap height and baseline."""
+        n = S * scale
+        if BARS:                                      # a Roman numeral II, drawn: two stems as heavy as the face's I
+            return numeral(scale)
+        cap = HEIGHT * T * scale                      # cap height: Adobe's 46% of the tile unless ICON_HEIGHT says
         probe = font(1000)
         cap_per_size = (probe.getbbox("T")[3] - probe.getbbox("T")[1]) / 1000
         f = font(max(1, round(cap / cap_per_size)))
-        baseline = (TILE[1] + 0.7264 * T) * scale
+        baseline = (TILE[1] + 0.7264 * T) * scale if HEIGHT == 0.461 else (TILE[1] + (T + HEIGHT * T) / 2) * scale  # taller: centred
         ascent = f.getmetrics()[0]
-        tb, sb = f.getbbox("T"), f.getbbox("s")
-        kern = -0.06 * (tb[2] - tb[0])                # the s tucks a little under the T's arm, as set type would
+        a, b = TEXT[0], TEXT[1:]
+        tb, sb = f.getbbox(a), f.getbbox(b)
+        kern = KERN * (tb[2] - tb[0])                 # T2: the 2's bowl sits a little under the T's arm
         width = (tb[2] - tb[0]) + kern + (sb[2] - sb[0])
         x0 = n / 2 - width / 2
         m = Image.new("L", (int(n), int(n)), 0)
         d = ImageDraw.Draw(m)
-        d.text((x0 - tb[0], baseline - ascent), "T", font=f, fill=255)
-        d.text((x0 + (tb[2] - tb[0]) + kern - sb[0], baseline - ascent), "s", font=f, fill=255)
+        d.text((x0 - tb[0], baseline - ascent), a, font=f, fill=255)
+        d.text((x0 + (tb[2] - tb[0]) + kern - sb[0], baseline - ascent), b, font=f, fill=255)
         return m, (x0, x0 + width)
 
     def render(size):

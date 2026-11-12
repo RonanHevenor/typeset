@@ -49,6 +49,8 @@ enum IssueFile {
         }
 
         var out = issue
+        // the copies of component versions no page uses any more stay in memory for undo, but not in the file
+        out.pruneComponentVersions()
         for i in out.articles.indices {
             for k in out.articles[i].photos.indices { out.articles[i].photos[k].path = pack(out.articles[i].photos[k].path) }
         }
@@ -60,6 +62,18 @@ enum IssueFile {
         if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
         try fm.moveItem(at: tmp, to: url)
         return missing
+    }
+
+    /// The pictures `write` would have to leave out because their files can't be found.
+    static func missingPictures(_ issue: Issue) -> [String] {
+        let fm = FileManager.default
+        var seen: Set<String> = [], out: [String] = []
+        let paths = issue.articles.flatMap { $0.photos.map(\.path) } + issue.extras.map(\.path)
+        for path in paths where !(path.isEmpty || path.hasPrefix("seed:") || path.hasPrefix(mediaPrefix)) && seen.insert(path).inserted {
+            if let src = IssueStore.imageURL(for: path), fm.fileExists(atPath: src.path) { continue }
+            out.append(URL(fileURLWithPath: path).lastPathComponent)
+        }
+        return out
     }
 
     /// The issue in a .typeset file, its pictures copied into `mediaDir` and pointed at there.

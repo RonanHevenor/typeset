@@ -10,21 +10,27 @@ struct ArticleEditor: View {
             VStack(alignment: .leading, spacing: 0) {
                 DeskChip(desk: $article.desk)
 
-                TextField("Kicker — a label over the headline, e.g. Women’s Hockey (optional)", text: $article.kicker)
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(1.4)
-                    .textCase(.uppercase)
-                    .textFieldStyle(.plain)
+                MarkupField(markup: $article.kicker, placeholder: "KICKER — A LABEL OVER THE HEADLINE, E.G. WOMEN’S HOCKEY (OPTIONAL)",
+                            font: .systemFont(ofSize: 11, weight: .bold), color: .secondaryLabelColor)
                     .padding(.top, 18)
 
                 HeadlineEditor(markup: $article.headline, placeholder: "Headline")
                     .padding(.top, 6)
 
-                TextField("Front-page teaser — a shorter headline for the top of page 1 (optional)", text: $article.teaser)
-                    .font(Theme.deck(14))
-                    .foregroundStyle(.secondary)
-                    .textFieldStyle(.plain)
+                MarkupField(markup: $article.teaser, placeholder: "Front-page teaser — a shorter headline for the top of page 1 (optional)",
+                            font: HouseStyle.font("MinionPro-It", 14), color: .secondaryLabelColor)
                     .padding(.top, 8)
+
+                HStack(spacing: 4) {
+                    Text("Jump line: See").foregroundStyle(.secondary)
+                    TextField(HouseStyle.jumpWord(article.headline), text: $article.jump)
+                        .textFieldStyle(.plain)
+                        .fixedSize()
+                    Text(", Page N.").foregroundStyle(.secondary)
+                }
+                .font(.caption)
+                .padding(.top, 8)
+                .help("The word the jump line uses when the story continues on another page; empty uses the headline's")
 
                 BylineField(author: $article.author, title: $article.authorTitle)
                     .padding(.top, 26)
@@ -78,16 +84,14 @@ struct DeskChip: View {
             }
             .pickerStyle(.inline)
         } label: {
-            HStack(spacing: 5) {
-                Text(desk.rawValue.uppercased())
-                    .font(.system(size: 11, weight: .bold))
-                    .tracking(1.4)
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+            RainbowChip {
+                HStack(spacing: 5) {
+                    Text(desk.rawValue.uppercased())
+                        .font(.system(size: 11, weight: .bold))
+                        .tracking(1.4)
+                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                }
             }
-            .foregroundStyle(Theme.nameplateRed)
-            .padding(.horizontal, 11)
-            .padding(.vertical, 5)
-            .background(Theme.nameplateRed.opacity(0.10), in: Capsule())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -100,36 +104,26 @@ struct BylineField: View {
     @Binding var author: String
     @Binding var title: String
     @Environment(IssueStore.self) private var store
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            ZStack {
-                Circle().fill(Theme.bylineRed.opacity(0.12))
-                Text(initials).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.bylineRed)
-            }
-            .frame(width: 40, height: 40)
-
             VStack(alignment: .leading, spacing: 3) {
-                TextField("Author", text: $author)
-                    .font(Theme.byline(16))
-                    .foregroundStyle(Theme.bylineRed)
-                    .textFieldStyle(.plain)
-                TextField("Title — e.g. Senior Reporter", text: $title)
-                    .font(Theme.bylineTitle(14))
-                    .foregroundStyle(.secondary)
-                    .textFieldStyle(.plain)
+                MarkupField(markup: $author, placeholder: "Author", font: HouseStyle.font("Raleway-SemiBold", 16), color: HouseStyle.bylineRed)
+                MarkupField(markup: $title, placeholder: "Title — e.g. Senior Reporter", font: HouseStyle.font("MyriadPro-It", 14), color: .secondaryLabelColor)
             }
 
             Spacer(minLength: 0)
 
-            if !store.staff.isEmpty {
-                Menu {
-                    ForEach(store.staff) { m in
-                        Button("\(m.name) — \(m.role)") {
+            Menu {
+                    ForEach(store.staff.filter { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }) { m in
+                        Button(m.role.isEmpty ? m.name : "\(m.name) — \(m.role)") {
                             author = m.name
                             title = Theme.bylineTitle(for: m.role)
                         }
                     }
+                    if !store.staff.isEmpty { Divider() }
+                    Button(store.staff.isEmpty ? "Set Up Staff…" : "Edit Staff…") { openWindow(id: "setup") }
                 } label: {
                     Image(systemName: "person.crop.circle.badge.plus")
                         .font(.system(size: 16))
@@ -139,15 +133,8 @@ struct BylineField: View {
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("Pick from the staff box")
-            }
+                .help(store.staff.isEmpty ? "Add your staff in setup to pick bylines from a list" : "Pick from the staff box")
         }
-    }
-
-    private var initials: String {
-        let parts = author.split(separator: " ").prefix(2)
-        let s = parts.compactMap { $0.first }.map(String.init).joined()
-        return s.isEmpty ? "?" : s.uppercased()
     }
 }
 
@@ -198,15 +185,15 @@ struct PhotosSection: View {
                         .foregroundStyle(.tertiary)
                 }
             }
-            .foregroundStyle(targeted ? Theme.nameplateRed : .secondary)
+            .foregroundStyle(targeted ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(.secondary))
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .background {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(targeted ? Theme.nameplateRed.opacity(0.06) : Color.primary.opacity(0.025))
+                    .fill(targeted ? AnyShapeStyle(Theme.rainbow.opacity(0.08)) : AnyShapeStyle(Color.primary.opacity(0.025)))
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(style: StrokeStyle(lineWidth: 1.2, dash: [5, 5]))
-                    .foregroundStyle(targeted ? Theme.nameplateRed.opacity(0.6) : Color.primary.opacity(0.18))
+                    .foregroundStyle(targeted ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(Color.primary.opacity(0.18)))
             }
             .contentShape(Rectangle())
         }
@@ -293,14 +280,8 @@ struct PhotoCard: View {
                     Divider()
                     Button("Remove Photo", role: .destructive, action: onRemove)
                 }
-            TextField("Caption", text: $photo.caption, axis: .vertical)
-                .font(Theme.caption(12.5))
-                .textFieldStyle(.plain)
-                .lineLimit(1...4)
-            TextField("Credit — e.g. Kyle Kershaw/The Polytechnic", text: $photo.credit)
-                .font(Theme.bylineTitle(12.5))
-                .foregroundStyle(.secondary)
-                .textFieldStyle(.plain)
+            MarkupField(markup: $photo.caption, placeholder: "Caption", font: HouseStyle.font("MinionPro-Bold", 12.5))
+            MarkupField(markup: $photo.credit, placeholder: "Credit — e.g. Sam Rivera/Staff", font: HouseStyle.font("MyriadPro-It", 12.5), color: .secondaryLabelColor)
         }
     }
 
@@ -332,11 +313,7 @@ struct PullQuoteField: View {
             SectionLabel("Pull quote")
             VStack(spacing: 14) {
                 Rule()
-                TextField("An optional line to pull out of the story", text: $text, axis: .vertical)
-                    .font(Theme.pullQuote(21))
-                    .multilineTextAlignment(.center)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...5)
+                MarkupField(markup: $text, placeholder: "An optional line to pull out of the story", font: HouseStyle.font("Raleway", 21), alignment: .center)
                     .frame(maxWidth: .infinity)
                 Rule()
             }

@@ -166,7 +166,7 @@ enum SmartPaste {
         return nil
     }
 
-    /// "Miguel Vazquez, Pax Young" → "Miguel Vazquez and Pax Young"; three or more get commas and a final "and".
+    /// "Marcus Delgado, Ava Brook" → "Marcus Delgado and Ava Brook"; three or more get commas and a final "and".
     static func authors(_ s: String) -> String {
         let names = s.replacingOccurrences(of: #"^(?i)\s*by\s+"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"(?i)\s+(and|&)\s+|\s*[;/&]\s*"#, with: ",", options: .regularExpression)

@@ -48,11 +48,16 @@ struct Article: Codable, Identifiable, Hashable {
     var kicker = ""
     /// A shorter headline for the teaser over the nameplate, when the real one is too long for it; empty means the headline.
     var teaser = ""
-    var teaserHeadline: String { teaser.trimmingCharacters(in: .whitespaces).isEmpty ? plainHeadline : teaser.trimmingCharacters(in: .whitespaces) }
+    /// The teaser as markup (*italic* kept): its own, or the headline's.
+    var teaserHeadline: String { teaser.trimmingCharacters(in: .whitespaces).isEmpty ? headline.trimmingCharacters(in: .whitespaces) : teaser.trimmingCharacters(in: .whitespaces) }
     var author = ""
     var authorTitle = ""
     var body: [String] = []
     var pullQuote = ""
+    /// The word in "See ___, Page N." when the story jumps; empty means the one picked from the headline.
+    var jump = ""
+    /// The jump word as set: the story's own, or the headline's.
+    var jumpWord: String { jump.trimmed.isEmpty ? HouseStyle.jumpWord(headline) : jump.trimmed.uppercased() }
     var photos: [Photo] = []
     /// The story's page on poly.rpi.edu, once it has been read from or matched to the website.
     var source = ""
@@ -67,7 +72,7 @@ struct Article: Codable, Identifiable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, desk, headline, kicker, teaser, author, authorTitle, body, pullQuote, photos, source, updated
+        case id, desk, headline, kicker, teaser, author, authorTitle, body, pullQuote, jump, photos, source, updated
         case photo, caption, credit          // single-photo format from earlier versions (read only)
     }
 
@@ -84,6 +89,7 @@ struct Article: Codable, Identifiable, Hashable {
         authorTitle = c.value(.authorTitle, or: "")
         body = c.value(.body, or: [String]())
         pullQuote = c.value(.pullQuote, or: "")
+        jump = c.value(.jump, or: "")
         photos = c.lossy(.photos)
         if photos.isEmpty, let legacy = c.value(.photo, or: nil as String?) {
             photos = [Photo(path: legacy, caption: c.value(.caption, or: ""), credit: c.value(.credit, or: ""))]
@@ -97,7 +103,7 @@ struct Article: Codable, Identifiable, Hashable {
         try c.encode(id, forKey: .id); try c.encode(desk, forKey: .desk)
         try c.encode(headline, forKey: .headline); try c.encode(kicker, forKey: .kicker); try c.encode(teaser, forKey: .teaser)
         try c.encode(author, forKey: .author); try c.encode(authorTitle, forKey: .authorTitle)
-        try c.encode(body, forKey: .body); try c.encode(pullQuote, forKey: .pullQuote)
+        try c.encode(body, forKey: .body); try c.encode(pullQuote, forKey: .pullQuote); try c.encode(jump, forKey: .jump)
         try c.encode(photos, forKey: .photos); try c.encode(source, forKey: .source)
         try c.encode(updated, forKey: .updated)
     }
@@ -141,15 +147,25 @@ struct Extra: Codable, Identifiable, Hashable {
 }
 
 struct Issue: Codable {
-    var publication = "The Polytechnic"
-    var volume = "CXLIV"
-    var edition = "III"
+    var publication = Paper.publicationName
+    var volume = "I"
+    var edition = "1"
     var date = Date()
     /// Stories in priority order: the first leads the front page.
     var articles: [Article] = []
     var extras: [Extra] = []
     var stage: Stage = .stories
     var layout: IssueLayout?
+    /// A copy of every component version the pages use (Components.swift), so the file stands alone.
+    var componentVersions: [Component] = []
+    /// The file format this issue was saved in. 1: before the Header and Folio were components the pages carry
+    /// (the app drew them itself); 2: since; 3: since components can repeat on new pages (templates). A file without
+    /// the key is 1, and `migrateComponents` brings it up.
+    var format = Issue.currentFormat
+    static let currentFormat = 3
+    /// The template the issue was made from (Templates.swift): what the generator, Clear Pages and Add Page put on
+    /// its pages. Nil for an issue made before templates, which gets The Polytechnic's.
+    var template: IssueTemplate?
 
     init() {}
 
@@ -163,6 +179,9 @@ struct Issue: Codable {
         extras = c.lossy(.extras)
         stage = try c.decodeIfPresent(Stage.self, forKey: .stage) ?? .stories
         layout = c.value(.layout, or: nil as IssueLayout?)
+        componentVersions = c.lossy(.componentVersions)
+        format = c.value(.format, or: 1)
+        template = c.value(.template, or: nil as IssueTemplate?)
     }
 }
 

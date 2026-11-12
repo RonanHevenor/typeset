@@ -1,6 +1,11 @@
 #!/bin/bash
 # Build Typeset.app (release) from the Swift package and launch it.
+#   ./build.sh [--no-open] [--public]
+# Anything in Resources/Private (gitignored: your fonts, paper.json, nameplate, a seed issue and its pictures) is
+# bundled into the app as its defaults. --public leaves it out, to see the app as someone cloning the repo gets it.
 set -euo pipefail
+OPEN=1; PRIVATE=1
+for a in "$@"; do case "$a" in --no-open) OPEN=0;; --public) PRIVATE=0;; *) echo "unknown option $a" >&2; exit 2;; esac; done
 cd "$(dirname "$0")"
 if ! out=$(swift build -c release 2>&1); then
   echo "$out" | grep -E "error" ; exit 1
@@ -12,11 +17,11 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Typeset "$APP/Contents/MacOS/Typeset"
 cp -R Resources/IDML Resources/AppIcon.icns "$APP/Contents/Resources/"
-# the paper's own files aren't in the repository (fonts licensed separately, its stories, staff and nameplate):
-# whichever of them are in Resources are bundled, and the app runs without the rest
-for f in Fonts SeedMedia seed-issue.json staff.json nameplate.pdf; do
-  [ -e "Resources/$f" ] && cp -R "Resources/$f" "$APP/Contents/Resources/"
-done
+if [ "$PRIVATE" = 1 ] && [ -d Resources/Private ] && [ -n "$(ls -A Resources/Private)" ]; then
+  cp -R Resources/Private/. "$APP/Contents/Resources/"
+  echo "bundled Resources/Private: $(ls Resources/Private | tr '\n' ' ')"
+fi
+[ -d Resources/Components ] && cp -R Resources/Components "$APP/Contents/Resources/"   # the shipped Header and Folio
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -38,15 +43,37 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>UTTypeConformsTo</key><array><string>public.data</string></array>
     <key>UTTypeIconFile</key><string>AppIcon</string>
     <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>typeset</string></array></dict>
+  </dict><dict>
+    <key>UTTypeIdentifier</key><string>edu.rpi.poly.galley.template</string>
+    <key>UTTypeDescription</key><string>Typeset Template</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeIconFile</key><string>AppIcon</string>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>typesettemplate</string></array></dict>
+  </dict><dict>
+    <key>UTTypeIdentifier</key><string>edu.rpi.poly.galley.component</string>
+    <key>UTTypeDescription</key><string>Typeset Component</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeIconFile</key><string>AppIcon</string>
+    <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>typesetcomponent</string></array></dict>
   </dict></array>
   <key>CFBundleDocumentTypes</key><array><dict>
     <key>CFBundleTypeName</key><string>Typeset Issue</string>
     <key>CFBundleTypeRole</key><string>Editor</string>
     <key>LSHandlerRank</key><string>Owner</string>
     <key>LSItemContentTypes</key><array><string>edu.rpi.poly.galley.issue</string></array>
+  </dict><dict>
+    <key>CFBundleTypeName</key><string>Typeset Template</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>edu.rpi.poly.galley.template</string></array>
+  </dict><dict>
+    <key>CFBundleTypeName</key><string>Typeset Component</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>edu.rpi.poly.galley.component</string></array>
   </dict></array>
 </dict></plist>
 PLIST
 codesign --force --deep -s - "$APP" >/dev/null 2>&1
 echo "built $APP"
-if [ "${1:-}" != "--no-open" ]; then open "$APP"; fi
+if [ "$OPEN" = 1 ]; then open "$APP"; fi
