@@ -4,8 +4,9 @@ import AppKit
 /// captions; the story's page gives what the API keeps private: the byline titles and the photo credits.
 enum PolyWeb {
     static let site = URL(string: "https://poly.rpi.edu")!
-    /// Reading from the website is The Polytechnic's alone (its site's API): offered when setup names that site.
-    static var enabled: Bool { let h = Paper.host.lowercased(); return h == "poly.rpi.edu" || h.hasSuffix(".poly.rpi.edu") }
+    /// Reading from the website is The Polytechnic's alone (its site's API): offered when setup names that site, and
+    /// until setup names any site at all (a fresh copy of the app, before Set Up Typeset has been filled in).
+    static var enabled: Bool { let h = Paper.host.lowercased(); return h.isEmpty || h == "poly.rpi.edu" || h.hasSuffix(".poly.rpi.edu") }
 
     enum Failure: LocalizedError {
         case notThePoly, notFound(String), unreadable(String)

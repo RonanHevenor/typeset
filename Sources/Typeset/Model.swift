@@ -122,7 +122,10 @@ struct Extra: Codable, Identifiable, Hashable {
     var kind: Kind = .ad
     var title = ""
     var path: String                  // image or PDF file
-    var columns = 2                   // the width it should run at
+    var columns = 2                   // the width it should run at, when `width` is nil
+    /// Points across, when it runs at a size of its own (an ad at the size its file was made, or 1/4 page) and not
+    /// at a number of columns.
+    var width: CGFloat?
     var height: CGFloat?              // points; nil keeps the file's proportions
     var caption = ""
     var credit = ""
@@ -139,6 +142,7 @@ struct Extra: Codable, Identifiable, Hashable {
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         path = try c.decode(String.self, forKey: .path)
         columns = try c.decodeIfPresent(Int.self, forKey: .columns) ?? 2
+        width = try c.decodeIfPresent(CGFloat.self, forKey: .width)
         height = try c.decodeIfPresent(CGFloat.self, forKey: .height)
         caption = try c.decodeIfPresent(String.self, forKey: .caption) ?? ""
         credit = try c.decodeIfPresent(String.self, forKey: .credit) ?? ""

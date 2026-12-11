@@ -409,6 +409,7 @@ extension SelfTest {
         do {
             let jpg = Bundle.main.resourceURL!.appendingPathComponent("SeedMedia/p2-engineers-rallying.jpg")
             if let ad = store.addExtra(.ad, file: jpg), let k = store.issue.extras.firstIndex(where: { $0.id == ad }) {
+                store.issue.extras[k].width = nil               // run by columns, not at the file's size
                 store.issue.extras[k].columns = 3
                 store.issue.extras[k].height = 150
                 if let id = store.placeExtra(ad, on: pg2, at: CGPoint(x: 36, y: 900)), let i = inset(id), let s = shape(id, on: pg2) {

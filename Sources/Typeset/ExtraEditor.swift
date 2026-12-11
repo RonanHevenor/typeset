@@ -80,30 +80,31 @@ struct ExtraEditor: View {
 
     private var sizing: some View {
         let g = store.grid
-        let w = g.span(extra.columns.clamped(1, g.columns))
-        let h = extra.height ?? w / store.composer.aspect(path: extra.path)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 14) {
-                Text("Runs at")
-                Picker("Width", selection: $extra.columns) {
-                    ForEach(1...max(1, g.columns), id: \.self) { Text($0 == 1 ? "1 col" : "\($0) col").tag($0) }
+        let size = store.extraSize(extra)
+        let aspect = store.composer.aspect(path: extra.path)
+        let named = extra.width == nil ? nil : AdSize.named(size, aspect: aspect)
+        let fromFile = IssueStore.imageURL(for: extra.path).flatMap { AdSize.auto(for: $0) }
+        return HStack(spacing: 14) {
+            Menu {
+                ForEach(AdSize.allCases) { s in
+                    Toggle(s.title, isOn: Binding(get: { named == s }, set: { _ in
+                        let t = s.size(aspect: aspect); extra.width = t.width; extra.height = t.height
+                    }))
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                Text("×")
-                    .foregroundStyle(.secondary)
-                Stepper(value: Binding(get: { h / 72 }, set: { extra.height = CGFloat($0 * 72) }), in: 0.5...16, step: 0.25) {
-                    Text(String(format: "%.2f in tall", h / 72))
+                Divider()
+                Button("Size of the File") { store.sizeFromFile(&extra) }
+                    .disabled(fromFile == nil)
+                Divider()
+                ForEach(1...max(1, g.columns), id: \.self) { n in
+                    Toggle(n == 1 ? "1 Column" : "\(n) Columns", isOn: Binding(get: { extra.width == nil && extra.columns == n }, set: { _ in
+                        extra.columns = n; extra.width = nil; extra.height = nil
+                    }))
                 }
-                .fixedSize()
-                if extra.height != nil {
-                    Button("Use file's proportions") { extra.height = nil }
-                        .buttonStyle(.link)
-                        .controlSize(.small)
-                }
+            } label: {
+                Text(store.sizeName(extra))
             }
-            Text(String(format: "%.1f × %.1f in · %.1f in²", w / 72, h / 72, w * h / 5184))
+            .fixedSize()
+            Text(String(format: "%.2f × %.2f in · %.1f in²", size.width / 72, size.height / 72, size.width * size.height / 5184))
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -114,6 +115,7 @@ struct ExtraEditor: View {
         panel.allowedContentTypes = [.image, .pdf]
         guard panel.runModal() == .OK, let url = panel.url, let path = store.importImage(url) else { return }
         extra.path = path
+        if extra.kind == .ad { store.sizeFromFile(&extra) }
     }
 }
 
@@ -141,7 +143,7 @@ struct ExtraRow: View {
                     Image(systemName: extra.kind.symbol).imageScale(.small)
                     Text(extra.kind.rawValue)
                     Text("·")
-                    Text(extra.columns == 1 ? "1 col" : "\(extra.columns) col")
+                    Text(store.sizeName(extra))
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)

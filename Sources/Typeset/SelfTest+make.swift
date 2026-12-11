@@ -124,6 +124,7 @@ extension SelfTest {
         var adInset: Inset.ID?
         if let e = store.addExtra(.ad, file: jpg), let k = store.issue.extras.firstIndex(where: { $0.id == e }) {
             ad = e
+            store.issue.extras[k].width = nil                   // run by columns, not at the file's size
             store.issue.extras[k].columns = 2
             store.issue.extras[k].height = 100
             adInset = step { store.placeExtra(e, on: pg, at: CGPoint(x: g.x(0), y: 480)) }

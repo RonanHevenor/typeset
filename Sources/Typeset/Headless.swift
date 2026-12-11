@@ -452,7 +452,7 @@ enum Snapshot {
             let kind = Extra.Kind(rawValue: value("--extra-kind") ?? "Ad") ?? .ad
             if let id = store.addExtra(kind, file: URL(fileURLWithPath: path)) {
                 if let k = store.issue.extras.firstIndex(where: { $0.id == id }) {
-                    if let n = value("--extra-columns").flatMap(Int.init) { store.issue.extras[k].columns = n }
+                    if let n = value("--extra-columns").flatMap(Int.init) { store.issue.extras[k].columns = n; store.issue.extras[k].width = nil }
                     if let h = value("--extra-height").flatMap(Double.init) { store.issue.extras[k].height = CGFloat(h) }
                 }
                 if let p = value("--place-on").flatMap(Int.init) {

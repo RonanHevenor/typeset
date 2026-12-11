@@ -114,4 +114,82 @@ extension SelfTest {
             s.removeExtra(ad.id)
         }
     }
+
+    /// Ads take the size their file was made at, and a placed ad runs at the sizes ads are sold in.
+    @MainActor
+    static func adSizeChecks(_ check: (String, Bool, String) -> Void, data: URL) {
+        let dir = data.appendingPathComponent("Ads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func pdf(_ name: String, _ size: CGSize) -> URL {
+            let url = dir.appendingPathComponent(name)
+            var box = CGRect(origin: .zero, size: size)
+            if let c = CGContext(url as CFURL, mediaBox: &box, nil) {
+                c.beginPDFPage(nil); c.setFillColor(gray: 0.3, alpha: 1); c.fill(box); c.endPDFPage(); c.closePDF()
+            }
+            return url
+        }
+        func png(_ name: String, _ w: Int, _ h: Int, dpi: CGFloat? = nil) -> URL {
+            let url = dir.appendingPathComponent(name)
+            if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 3,
+                                          hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) {
+                if let dpi { rep.size = CGSize(width: CGFloat(w) * 72 / dpi, height: CGFloat(h) * 72 / dpi) }
+                try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            }
+            return url
+        }
+        let quarter = AdSize.quarter.boxes[0], eighth = AdSize.eighth.boxes[0], live = AdSize.live
+        func near(_ a: CGSize?, _ b: CGSize, _ t: CGFloat = 1.5) -> Bool { a.map { abs($0.width - b.width) < t && abs($0.height - b.height) < t } ?? false }
+        func inches(_ s: CGSize?) -> String { s.map { String(format: "%.2f × %.2f in", $0.width / 72, $0.height / 72) } ?? "nil" }
+
+        let a = AdSize.auto(for: pdf("quarter.pdf", quarter))
+        check("ads: a PDF made a quarter page is read as 1/4 page", a?.named == .quarter && near(a?.size, quarter), inches(a?.size))
+        let b = AdSize.auto(for: pdf("almost-eighth.pdf", CGSize(width: eighth.width * 1.03, height: eighth.height * 0.97)))
+        check("  one a few percent off an eighth runs as 1/8 page", b?.named == .eighth && near(b?.size, eighth), inches(b?.size))
+        let c = AdSize.auto(for: pdf("card.pdf", CGSize(width: 252, height: 144)))
+        check("  one made at a size of its own (3.5 × 2 in) runs at that size", c?.named == nil && near(c?.size, CGSize(width: 252, height: 144)), inches(c?.size))
+        let d = AdSize.auto(for: png("quarter-300.png", Int(quarter.width / 72 * 300), Int(quarter.height / 72 * 300)))
+        check("  a picture with no resolution, a quarter page at 300 an inch, is read as 1/4 page", d?.named == .quarter, inches(d?.size))
+        let e = AdSize.auto(for: png("half-150.png", Int(live.width / 72 * 150), Int(AdSize.half.boxes[0].height / 72 * 150), dpi: 150))
+        check("  a picture that carries its resolution, half a page, is read as 1/2 page", e?.named == .half, inches(e?.size))
+        let f = AdSize.auto(for: png("huge.png", 5000, 1000))
+        check("  a picture that fits nothing is left to run by columns", f == nil || (f!.size.width <= live.width + 2 && f!.size.height <= live.height + 2), inches(f?.size))
+        check("ads: the sizes are parts of the page: two halves, four quarters, with the gutter between",
+              abs(AdSize.half.boxes[0].height * 2 + HouseStyle.gutter - live.height) < 0.5 && abs(quarter.width * 2 + HouseStyle.gutter - live.width) < 0.5
+              && near(AdSize.full.boxes[0], live), "")
+
+        // in the issue: added as an ad, placed, then run at other sizes from the page
+        guard let seed = Bundle.main.url(forResource: "seed-issue", withExtension: "json").flatMap({ IssueStore.load(from: $0) }) else { return }
+        let s = IssueStore()
+        s.issue = seed
+        s.issue.layout = nil
+        s.undoManager = UndoManager()
+        s.generate()
+        guard let id = s.addExtra(.ad, file: dir.appendingPathComponent("quarter.pdf")), let ad = s.extra(id) else { check("ads: the file comes in as an ad", false, ""); return }
+        check("ads: an ad added from a quarter-page file is a quarter page", s.sizeName(ad) == "1/4 Page" && near(s.extraSize(ad), quarter), s.sizeName(ad))
+        guard let inset = s.placeExtra(id, on: 1), let placed = s.issue.layout!.pages[1].insets.first(where: { $0.id == inset }) else { check("ads: it's placed", false, ""); return }
+        let r = placed.frame.rect
+        check("  placed, it takes a quarter of the page at the foot", near(r.size, quarter) && abs(r.maxY - HouseStyle.bottom) < 2 && s.adSize(of: placed) == .quarter, "\(r)")
+        s.resizeExtra(inset, page: 1, to: .eighth)
+        let r8 = s.issue.layout!.pages[1].insets.first { $0.id == inset }!.frame.rect
+        let fitted8 = AdSize.eighth.size(aspect: quarter.width / quarter.height)
+        check("  Size › 1/8 Page runs it inside an eighth, its corner at the foot kept",
+              near(r8.size, fitted8) && abs(r8.maxY - r.maxY) < 1 && abs(r8.maxX - r.maxX) < 1 && s.adSize(of: s.issue.layout!.pages[1].insets.first { $0.id == inset }!) == .eighth, "\(r8)")
+        s.resizeExtra(inset, page: 1, columns: 2)
+        let r2 = s.issue.layout!.pages[1].insets.first { $0.id == inset }!.frame.rect
+        check("  Size › 2 Columns runs it two columns wide at its proportions", abs(r2.width - s.grid.span(2)) < 1 && abs(r2.width / r2.height - quarter.width / quarter.height) < 0.01, "\(r2)")
+        // each command its own undo step, as each is its own event in the app
+        let um = UndoManager()
+        um.groupsByEvent = false
+        s.undoManager = um
+        um.beginUndoGrouping()
+        s.resizeExtra(inset, page: 1)
+        um.endUndoGrouping()
+        let rf = s.issue.layout!.pages[1].insets.first { $0.id == inset }!.frame.rect
+        check("  Size of the File puts it back to a quarter page", near(rf.size, quarter), "\(rf)")
+        um.undo()
+        let ru = s.issue.layout!.pages[1].insets.first { $0.id == inset }?.frame.rect
+        check("  and one undo takes that back, the ad's own size with it", ru.map { abs($0.width - r2.width) < 1 } == true && s.extra(id)?.width == nil, "")
+        let back = (try? IssueStore.encoder().encode(s.issue)).flatMap { try? IssueStore.decoder().decode(Issue.self, from: $0) }
+        check("ads: an ad's size is saved with the issue", back?.extras.first { $0.id == id }?.columns == 2, "")
+    }
 }

@@ -38,6 +38,7 @@ struct ContentView: View {
         if store.isEditingTemplate {
             TemplateToolbar()                                     // the template editor has no Content or Priority step
         } else {
+        ToolbarItem(placement: .navigation) { SidebarToggle() }
         ToolbarItem(placement: .navigation) { MissingFontsButton() }
         ToolbarItem(placement: .principal) {
             StepSwitcher(selection: store.issue.stage) { store.go(to: $0) }
@@ -56,39 +57,9 @@ struct ContentView: View {
 struct StoriesToolbar: ToolbarContent {
     @Environment(IssueStore.self) private var store
     var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button { store.pasteArticle() } label: {
-                Label("Paste Article", systemImage: "doc.on.clipboard")
-            }
-            .help("Paste a whole story — headline and byline are detected (⇧⌘V)")
-            if PolyWeb.enabled {
-                Button { store.addFromLinkPrompt() } label: {
-                    Label("Add from Link", systemImage: "link")
-                }
-                .help("Add a story from its poly.rpi.edu link: text, byline and photos (⌘L)")
-                .disabled(store.webWork != nil)
-                if let work = store.webWork {
-                    ProgressView().controlSize(.small).help(work)
-                } else {
-                    Button { store.updateFromWebsite() } label: {
-                        Label("Update from Website", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    .help("Refresh every story's text and photos from poly.rpi.edu (⇧⌘U)")
-                    .disabled(store.issue.articles.isEmpty)
-                }
-            }
-            Button { store.newArticle() } label: {
-                Label("New Article", systemImage: "square.and.pencil")
-            }
-            .help("New article (⌘N)")
-            Menu {
-                ForEach(Extra.Kind.allCases) { k in
-                    Button { store.addExtras(k) } label: { Label("\(k.rawValue)…", systemImage: k.symbol) }
-                }
-            } label: {
-                Label("Insert", systemImage: "plus.rectangle.on.rectangle")
-            }
-            .help("Insert an ad, image or graphic that runs on its own")
+        ToolbarItem(placement: .primaryAction) { AddStoryMenu() }
+        if PolyWeb.enabled {
+            ToolbarItem(placement: .primaryAction) { RefreshStoriesButton() }
         }
         ToolbarItem(placement: .primaryAction) {
             Button { store.advance() } label: {
@@ -97,6 +68,62 @@ struct StoriesToolbar: ToolbarContent {
             .prominent()
             .help("Done adding stories for now — set their priority next (⌘↩)")
         }
+    }
+}
+
+/// Every way a story or an ad comes into the issue, under one button.
+struct AddStoryMenu: View {
+    @Environment(IssueStore.self) private var store
+    var body: some View {
+        Menu {
+            Button { store.newArticle() } label: { Label("New Article", systemImage: "square.and.pencil") }
+            Button { store.pasteArticle() } label: { Label("Paste Article", systemImage: "doc.on.clipboard") }
+            if PolyWeb.enabled {
+                Button { store.addFromLinkPrompt() } label: { Label("Add from a Poly Link…", systemImage: "link") }
+                    .disabled(store.webWork != nil)
+            }
+            Divider()
+            ForEach(Extra.Kind.allCases) { k in
+                Button { store.addExtras(k) } label: { Label("\(k.rawValue)…", systemImage: k.symbol) }
+            }
+        } label: {
+            Label("Add Story", systemImage: "plus").labelStyle(.titleAndIcon)
+        }
+        .menuIndicator(.visible)
+        .fixedSize()
+        .help("Add a story, an ad, an image or a graphic")
+    }
+}
+
+/// Reads every story again from the website; while it works, what it's doing.
+struct RefreshStoriesButton: View {
+    @Environment(IssueStore.self) private var store
+    var body: some View {
+        if let work = store.webWork {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(work).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+        } else {
+            Button { store.updateFromWebsite() } label: {
+                Label("Refresh Stories", systemImage: "arrow.triangle.2.circlepath").labelStyle(.titleAndIcon)
+            }
+            .help("Refresh every story's text and photos from poly.rpi.edu (⇧⌘U)")
+            .disabled(store.issue.articles.isEmpty)
+        }
+    }
+}
+
+/// Shows or hides the sidebar. The window's own button, so it's there whether the sidebar is or not.
+struct SidebarToggle: View {
+    @Environment(IssueStore.self) private var store
+    var body: some View {
+        Button { withAnimation(.snappy) { store.showSidebar.toggle() } } label: {
+            Label(store.showSidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.leading")
+        }
+        .help(store.showSidebar ? "Hide the sidebar (⌃⌘S)" : "Show the sidebar (⌃⌘S)")
+        .disabled(store.issue.stage == .priority && !store.isEditingTemplate)
     }
 }
 
@@ -166,9 +193,10 @@ struct StoriesView: View {
 
     var body: some View {
         @Bindable var store = store
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $store.sidebarVisibility) {
             SidebarView()
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 380)
+                .toolbar(removing: .sidebarToggle)              // the window has its own, always in the same place
         } detail: {
             if let i = store.selectedIndex {
                 ArticleEditor(article: $store.issue.articles[i])
@@ -181,6 +209,7 @@ struct StoriesView: View {
             }
         }
         .searchable(text: $store.search, placement: .sidebar, prompt: "Search stories")
+        .id(store.layoutResets)
     }
 }
 

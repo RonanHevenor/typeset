@@ -122,8 +122,15 @@ struct TypesetApp: App {
                     .keyboardShortcut("1")
                 Button("Show Guides") { store.showGuides.toggle() }
                     .keyboardShortcut(";")
-                Button("Inspector") { store.showInspector.toggle() }
+                Button(store.showSidebar ? "Hide Sidebar" : "Show Sidebar") { store.showSidebar.toggle() }
+                    .keyboardShortcut("s", modifiers: [.command, .control])
+                Button(store.showInspector ? "Hide Inspector" : "Show Inspector") { store.showInspector.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option])
+                Divider()
+            }
+            CommandGroup(before: .windowArrangement) {
+                Button("Reset Layout") { store.resetLayout() }
+                    .keyboardShortcut("0", modifiers: [.command, .option])
                 Divider()
             }
         }

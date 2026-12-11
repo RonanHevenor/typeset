@@ -327,6 +327,24 @@ final class IssueStore {
     var showInspector = UserDefaults.standard.object(forKey: "showInspector") as? Bool ?? true {
         didSet { UserDefaults.standard.set(showInspector, forKey: "showInspector") }
     }
+    /// Whether the window's sidebar (the stories, the page thumbnails) is showing.
+    var showSidebar = true
+    var sidebarVisibility: NavigationSplitViewVisibility {
+        get { showSidebar ? .all : .detailOnly }
+        set { showSidebar = newValue != .detailOnly }
+    }
+    /// Bumped by Reset Layout: the window's panes are built again at their starting widths.
+    var layoutResets = 0
+
+    /// Window › Reset Layout: the sidebar and the inspector back, at the widths they start with.
+    func resetLayout() {
+        let d = UserDefaults.standard
+        for key in d.dictionaryRepresentation().keys where key.hasPrefix("NSSplitView Subview Frames") { d.removeObject(forKey: key) }
+        showSidebar = true
+        showInspector = true
+        layoutResets += 1
+        DispatchQueue.main.async { [self] in if issue.stage == .pages { zoomToFit() } }
+    }
     /// The selected item when one is selected; nil when nothing is, or when several are (then `selectionSet` holds
     /// them: Store+MultiSelect.swift). Setting it selects that one item alone.
     var canvasSelection: LayoutSelection? {
@@ -1149,11 +1167,80 @@ final class IssueStore {
     func addExtra(_ kind: Extra.Kind, file url: URL) -> Extra.ID? {
         guard let path = importImage(url) else { return nil }
         var e = Extra(kind: kind, path: path, title: url.deletingPathExtension().lastPathComponent)
-        if kind == .ad { e.columns = 2 }
+        if kind == .ad { e.columns = 2; sizeFromFile(&e) }
         issue.extras.append(e)
         selection = e.id
         scheduleSave()
         return e.id
+    }
+
+    /// An ad takes the size its file was made at (`AdSize.auto`); a file that says nothing useful leaves it to run
+    /// by columns.
+    func sizeFromFile(_ e: inout Extra) {
+        guard let url = Self.imageURL(for: e.path), let auto = AdSize.auto(for: url) else { e.width = nil; e.height = nil; return }
+        e.width = auto.size.width
+        e.height = auto.size.height
+    }
+
+    /// The room an ad or graphic takes when it's placed: its own size, or its columns at its proportions.
+    func extraSize(_ e: Extra) -> CGSize {
+        let g = grid
+        let aspect = composer.aspect(path: e.path)
+        guard let own = e.width else {
+            let w = g.span(e.columns.clamped(1, g.columns))
+            return CGSize(width: w, height: e.height ?? w / aspect)
+        }
+        // at a size of its own it's drawn whole, so it takes the part of that box its proportions fill
+        let w = min(own, HouseStyle.liveWidth)
+        return Composer.fitted(CGSize(width: aspect, height: 1), in: CGRect(x: 0, y: 0, width: w, height: e.height ?? w / aspect)).size
+    }
+
+    /// What its size is called: "1/4 page", "2 col", or its inches.
+    func sizeName(_ e: Extra) -> String {
+        let s = extraSize(e)
+        if e.width != nil {
+            if let n = AdSize.matching(s, tolerance: 0.01)?.size ?? AdSize.named(s, aspect: composer.aspect(path: e.path)) { return n.title }
+            return String(format: "%.1f × %.1f in", s.width / 72, s.height / 72)
+        }
+        return e.columns == 1 ? "1 col" : "\(e.columns) col"
+    }
+
+    /// The size a placed ad or graphic is running at, when it's one of the sizes ads are sold in.
+    func adSize(of inset: Inset) -> AdSize? {
+        guard let e = extra(inset.extra) else { return nil }
+        return AdSize.named(Composer.fitted(composer.image(e.path)?.size, in: inset.frame.rect).size, aspect: composer.aspect(path: e.path))
+    }
+
+    /// Run a placed ad or graphic at one of the sizes ads are sold in, at a number of columns, or (both nil) at the
+    /// size its file was made. It keeps the corner nearest the page's corner, so an ad at the foot of the page
+    /// stays at the foot. The ad remembers the size for the next page it's placed on.
+    func resizeExtra(_ id: Inset.ID, page: Int, to size: AdSize? = nil, columns: Int? = nil) {
+        guard let inset = issue.layout?.pages[safe: page]?.insets.first(where: { $0.id == id }),
+              let k = issue.extras.firstIndex(where: { $0.id == inset.extra }) else { return }
+        var e = issue.extras[k]
+        let aspect = composer.aspect(path: e.path)
+        if let size {
+            let s = size.size(aspect: aspect)
+            e.width = s.width; e.height = s.height
+        } else if let columns {
+            e.columns = columns; e.width = nil; e.height = nil
+        } else {
+            sizeFromFile(&e)
+        }
+        let before = (issue.extras, issue.layout)
+        issue.extras[k] = e
+        let s = extraSize(e)
+        let old = inset.frame.rect
+        let live = CGRect(x: HouseStyle.margin, y: 0, width: HouseStyle.liveWidth, height: HouseStyle.bottom)
+        var r = CGRect(x: old.midX > live.midX ? old.maxX - s.width : old.minX,
+                       y: old.midY > HouseStyle.page.height / 2 ? old.maxY - s.height : old.minY, width: s.width, height: s.height)
+        r.origin.x = r.minX.clamped(live.minX, max(live.minX, live.maxX - r.width))
+        r = onPage(r)
+        setInsetFrame(id, page: page, frame: r)
+        guard before.1 != issue.layout || before.0 != issue.extras else { return }
+        if touchesLockedPage(before.1, issue.layout) { issue.extras = before.0; issue.layout = before.1; NSSound.beep(); return }
+        registerExtrasUndo(before, "Resize \(e.kind.rawValue)")
+        scheduleSave()
     }
 
     func removeExtra(_ id: Extra.ID) {
@@ -1196,14 +1283,17 @@ final class IssueStore {
         guard issue.layout?.pages.indices.contains(page) == true else { return nil }
         let g = grid
         let span = e.columns.clamped(1, g.columns)
-        let w = g.span(span)
-        let h = e.height ?? w / composer.aspect(path: e.path)
+        let size = extraSize(e)
+        let w = size.width, h = size.height
         var r: CGRect
         if let point {
-            r = CGRect(x: g.x(column(nearest: point.x, span: span)), y: point.y, width: w, height: h)
+            // by columns it lands on a column; at a size of its own, on whichever side of the page it's dropped
+            let x = e.width == nil ? g.x(column(nearest: point.x, span: span))
+                : (point.x + w / 2 > HouseStyle.page.width / 2 ? HouseStyle.margin + HouseStyle.liveWidth - w : HouseStyle.margin)
+            r = CGRect(x: x, y: point.y, width: w, height: h)
             r = snap(r, page: page, edges: [.top], move: false).rect
         } else if let free = freeSpace(on: page) {
-            r = CGRect(x: free.maxX - w, y: free.maxY - h, width: w, height: h)      // ads sit at the foot, outside corner
+            r = CGRect(x: max(HouseStyle.margin, free.maxX - w), y: max(free.minY, free.maxY - h), width: w, height: h)      // ads sit at the foot, outside corner
         } else {
             r = CGRect(x: HouseStyle.margin + HouseStyle.liveWidth - w, y: HouseStyle.bottom - h, width: w, height: h)
         }

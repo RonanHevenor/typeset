@@ -11,9 +11,10 @@ struct PagesScreen: View {
     var body: some View {
         @Bindable var store = store
         let pages = store.displayPages
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $store.sidebarVisibility) {
             PageNavigator(pages: pages)
                 .navigationSplitViewColumnWidth(min: 150, ideal: 168, max: 220)
+                .toolbar(removing: .sidebarToggle)
         } detail: {
             if pages.isEmpty {
                 ContentUnavailableView {
@@ -33,6 +34,7 @@ struct PagesScreen: View {
             }
             .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
         }
+        .id(store.layoutResets)
         .onDisappear { store.leaveInPlace() }               // another step, or another issue: the edits are kept
         .onChange(of: store.issue.layout) { _, _ in store.followInPlace() }   // a menu command moved or removed it
         .onAppear { store.undoManager = undoManager }
@@ -712,6 +714,7 @@ struct InsetHandle: View {
         let n = (1...grid.columns).first { abs(grid.span($0) - picture.width) < 1 }
         let kind = inset.kind == .pullQuote ? "Pull quote" : inset.kind == .extra ? (store.extra(inset.extra)?.kind.rawValue ?? "Item") : "Photo"
         let size = String(format: "%.1f in²", picture.width * picture.height / 5184)
+        if inset.kind == .extra, let ad = store.adSize(of: inset) { return "\(kind) · \(ad.title) · " + String(format: "%.1f × %.1f in", picture.width / 72, picture.height / 72) }
         return (n.map { "\(kind) · \($0) col" } ?? kind) + " · " + size
     }
 
@@ -728,7 +731,9 @@ struct InsetMenu: View {
     let inset: Inset
 
     var body: some View {
-        if inset.kind != .pullQuote {
+        if inset.kind == .extra {
+            Menu("Size") { ExtraSizeItems(pageIndex: pageIndex, inset: inset) }
+        } else if inset.kind != .pullQuote {
             Menu("Width") {
                 ForEach(1...max(1, store.grid.columns), id: \.self) { n in
                     Button(n == 1 ? "1 Column" : "\(n) Columns") { setColumns(n) }
@@ -749,6 +754,29 @@ struct InsetMenu: View {
         r.size.width = w
         store.edit("Change Width") {
             store.setInsetFrame(inset.id, page: pageIndex, frame: store.onPage(store.onLineGrid(inset, frame: store.snap(r), on: pageIndex)))
+        }
+    }
+}
+
+/// The sizes a placed ad or graphic can run at: the parts of a page ads are sold in, the size its file was made,
+/// or a number of columns. The one it's running at is ticked.
+struct ExtraSizeItems: View {
+    @Environment(IssueStore.self) private var store
+    let pageIndex: Int
+    let inset: Inset
+
+    var body: some View {
+        let now = store.adSize(of: inset)
+        let grid = store.grid
+        let cols = now == nil ? (1...grid.columns).first { abs(grid.span($0) - inset.frame.w) < 1 } : nil
+        ForEach(AdSize.allCases) { size in
+            Toggle(size.title, isOn: Binding(get: { now == size }, set: { _ in store.resizeExtra(inset.id, page: pageIndex, to: size) }))
+        }
+        Divider()
+        Button("Size of the File") { store.resizeExtra(inset.id, page: pageIndex) }
+        Divider()
+        ForEach(1...max(1, grid.columns), id: \.self) { n in
+            Toggle(n == 1 ? "1 Column" : "\(n) Columns", isOn: Binding(get: { cols == n }, set: { _ in store.resizeExtra(inset.id, page: pageIndex, columns: n) }))
         }
     }
 }
@@ -939,10 +967,17 @@ struct LayoutInspector: View {
                         .font(.headline)
                     Text(inset.kind == .extra ? (store.extra(inset.extra)?.title ?? "") : (store.article(inset.article)?.plainHeadline ?? ""))
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Text(String(format: "%.1f × %.1f in · %.1f in²", r.width / 72, r.height / 72, r.width * r.height / 5184))
+                    Text((inset.kind == .extra ? store.adSize(of: inset).map { $0.title + " · " } ?? "" : "")
+                         + String(format: "%.1f × %.1f in · %.1f in²", r.width / 72, r.height / 72, r.width * r.height / 5184))
                         .font(.caption).foregroundStyle(.secondary)
-                    Button("Remove from Page", role: .destructive) { store.removeInset(id) }
-                        .controlSize(.small)
+                    HStack {
+                        if inset.kind == .extra {
+                            Menu("Size") { ExtraSizeItems(pageIndex: page, inset: inset) }
+                                .fixedSize()
+                        }
+                        Button("Remove from Page", role: .destructive) { store.removeInset(id) }
+                    }
+                    .controlSize(.small)
                 }
                 .padding(.vertical, 4)
             }
@@ -1183,11 +1218,9 @@ struct ExtraStatusRow: View {
                 Text(extra.title.isEmpty ? "Untitled \(extra.kind.rawValue.lowercased())" : extra.title)
                     .font(.system(size: 12, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
-                let g = store.grid
-                let w = g.span(extra.columns.clamped(1, g.columns))
-                let h = extra.height ?? w / store.composer.aspect(path: extra.path)
+                let size = store.extraSize(extra)
                 Text((pages.isEmpty ? "Waiting" : "Page " + pages.map(String.init).joined(separator: ", ")) +
-                     String(format: " · %@ · %d col · %.1f in²", extra.kind.rawValue, extra.columns, w * h / 5184))
+                     " · \(extra.kind.rawValue) · \(store.sizeName(extra))" + String(format: " · %.1f in²", size.width * size.height / 5184))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
