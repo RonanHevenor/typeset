@@ -57,6 +57,11 @@ enum IssueFile {
         for i in out.extras.indices { out.extras[i].path = pack(out.extras[i].path) }
         try IssueStore.encoder().encode(out).write(to: dir.appendingPathComponent("issue.json"))
 
+        // a write that was cut short (the app was force-quit) leaves its unfinished copy beside the file: clear those
+        let folder = url.deletingLastPathComponent(), stem = ".\(url.lastPathComponent)-"
+        for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasPrefix(stem) && name.hasSuffix(".zip") {
+            try? fm.removeItem(at: folder.appendingPathComponent(name))
+        }
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent)-\(UUID().uuidString.prefix(6)).zip")
         try ditto(["-c", "-k", "--norsrc", dir.path, tmp.path])
         if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
