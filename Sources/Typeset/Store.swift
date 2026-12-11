@@ -205,10 +205,12 @@ final class IssueStore {
                 a.authorTitle = story.authorTitle
                 a.body = story.body
                 a.source = story.page.absoluteString
-                a.photos = await PolyWeb.download(story.photos, into: Self.mediaDir, keeping: [])
+                let pictures = await PolyWeb.pictures(story.photos, into: Self.mediaDir, keeping: [])
+                a.photos = pictures.photos
                 issue.articles.append(a)
                 selection = a.id
                 scheduleSave()
+                if let short = PolyWeb.shortfall(story, missed: pictures.missed) { tell("The story came in short", short) }
             } catch {
                 tell("Couldn't add that story", error)
             }
@@ -231,7 +233,7 @@ final class IssueStore {
         webWork = "Checking the website…"
         Task { @MainActor in
             defer { webWork = nil }
-            var changed: [String] = [], same = 0, newPhotos = 0, missing: [String] = []
+            var changed: [String] = [], same = 0, newPhotos = 0, missing: [String] = [], short: [String] = []
             for (n, a) in before.enumerated() {
                 webWork = "Checking story \(n + 1) of \(before.count)…"
                 var slug = PolyWeb.slug(in: a.source)
@@ -239,7 +241,11 @@ final class IssueStore {
                 guard let slug, let story = try? await PolyWeb.story(slug: slug) else {
                     missing.append(a.plainHeadline.isEmpty ? "Untitled" : a.plainHeadline); continue
                 }
-                let photos = await PolyWeb.download(story.photos, into: Self.mediaDir, keeping: a.photos)
+                let pictures = await PolyWeb.pictures(story.photos, into: Self.mediaDir, keeping: a.photos)
+                let photos = pictures.photos
+                if let line = PolyWeb.shortfall(story, missed: pictures.missed) {
+                    short.append((a.plainHeadline.isEmpty ? "Untitled" : a.plainHeadline) + ": " + line)
+                }
                 guard let i = issue.articles.firstIndex(where: { $0.id == a.id }) else { continue }   // deleted meanwhile
                 var b = issue.articles[i]
                 if !story.body.isEmpty { b.body = story.body }
@@ -268,6 +274,7 @@ final class IssueStore {
             if newPhotos > 0 { lines.append("Downloaded \(newPhotos) new \(newPhotos == 1 ? "photo" : "photos").") }
             if same > 0 { lines.append("\(same) already matched the website.") }
             if !missing.isEmpty { lines.append("Not found on poly.rpi.edu: " + missing.joined(separator: "; ") + ".") }
+            if !short.isEmpty { lines.append("\n\nCame in short:\n" + short.joined(separator: "\n")) }
             tell("Update from Website", lines.joined(separator: " "))
         }
     }
