@@ -83,6 +83,11 @@ struct TypesetApp: App {
                     .disabled(store.issue.layout == nil)
                 Button("Fill Holes on This Page") { if let p = store.focusedPage { store.fillHoles(on: p) } }
                     .disabled(store.focusedPage == nil)
+                Button(store.focusedPage.map(store.isLocked) == true ? "Unlock Page" : "Lock Page") {
+                    if let p = store.focusedPage { store.setLocked(!store.isLocked(p), page: p) }
+                }
+                .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(store.focusedPage == nil || store.issue.stage != .pages)
                 Divider()
                 Button("Dismiss Story to Sidebar") {
                     if let id = store.selectedBlock, let (_, b) = store.block(id) { store.parkStory(b.article) }

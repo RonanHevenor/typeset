@@ -129,6 +129,10 @@ struct PagesToolbar: ToolbarContent {
                 Button { store.generate() } label: { Label("Shuffle Paper", systemImage: "dice") }
                 Button { store.addPage() } label: { Label("Add Page", systemImage: "plus.rectangle.portrait") }
                 Divider()
+                Button { store.setAllLocked(true) } label: { Label("Lock All Pages", systemImage: "lock") }
+                Button { store.setAllLocked(false) } label: { Label("Unlock All Pages", systemImage: "lock.open") }
+                    .disabled(!(store.issue.layout?.hasLockedPages ?? false))
+                Divider()
                 Button(role: .destructive) { store.clearPages() } label: { Label("Clear All Pages", systemImage: "trash") }
             } label: {
                 Label("Layout", systemImage: "dice")

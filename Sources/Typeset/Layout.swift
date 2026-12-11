@@ -26,6 +26,13 @@ struct IssueLayout: Codable, Hashable {
     var basis: [Article.ID] = []        // the ranked story order this was generated from
     var seed: UInt64 = 0
     var grid: Grid { Grid(columns: columns) }
+
+    var hasLockedPages: Bool { pages.contains(where: \.locked) }
+    /// Stories with a block on a locked page. Every block of such a story stays where it is, on any page, when the
+    /// paper is shuffled: moving one would change how the text runs on the locked page.
+    var pinnedStories: Set<Article.ID> {
+        Set(pages.filter(\.locked).flatMap { $0.stories.map(\.article) })
+    }
 }
 
 struct PageLayout: Codable, Hashable, Identifiable {
@@ -34,12 +41,14 @@ struct PageLayout: Codable, Hashable, Identifiable {
     var stories: [StoryBlock] = []
     var insets: [Inset] = []
     var components: [PlacedComponent] = []   // placed components (Components.swift); stories wrap around them
+    /// A finished page: Shuffle Paper, Shuffle Page and Clear All Pages leave it as it is, and nothing on it moves.
+    var locked = false
     /// Read from a file saved before the Header was a component (the stories teased above the nameplate and the
     /// teaser photo), kept only until `Issue.migrateComponents` fills the Header with them; never written back.
     var legacyTeasers: [Article.ID] = []
     var legacyTeaserPhoto: LegacyTeaserPhoto?
 
-    private enum CodingKeys: String, CodingKey { case id, isFront, stories, insets, teasers, components }
+    private enum CodingKeys: String, CodingKey { case id, isFront, stories, insets, teasers, components, locked }
 
     /// Blocks as a reader meets them: down the page, left to right. A story that appears twice continues in this order.
     var readingOrder: [StoryBlock] { Self.readingOrder(stories) }
@@ -95,6 +104,7 @@ extension PageLayout {
         stories = c.lossy(.stories)
         insets = c.lossy(.insets)
         components = c.lossy(.components)
+        locked = c.value(.locked, or: false)
         legacyTeasers = c.lossy(.teasers)
         legacyTeaserPhoto = (c.lossy(.insets) as [LegacyTeaserPhoto]).first
     }
@@ -103,6 +113,7 @@ extension PageLayout {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id); try c.encode(isFront, forKey: .isFront)
         try c.encode(stories, forKey: .stories); try c.encode(insets, forKey: .insets); try c.encode(components, forKey: .components)
+        if locked { try c.encode(locked, forKey: .locked) }
     }
 }
 

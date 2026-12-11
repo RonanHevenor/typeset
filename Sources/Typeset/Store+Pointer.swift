@@ -70,7 +70,7 @@ extension IssueStore {
 
     /// Everything on a page in draw order, bottom first.
     func hitItems(on page: Int) -> [CanvasHitTest.Item] {
-        guard let pl = issue.layout?.pages[safe: page] else { return [] }
+        guard let pl = issue.layout?.pages[safe: page], !pl.locked else { return [] }      // nothing on a locked page is picked up
         return CanvasHitTest.items(pl, composed: displayPages[safe: page], zoom: zoom) { [self] in picture(for: $0)?.size }
     }
 

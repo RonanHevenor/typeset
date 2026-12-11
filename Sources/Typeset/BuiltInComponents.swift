@@ -213,9 +213,10 @@ extension Issue {
         }
     }
 
-    /// Lays the paper out with the generator, around the components its template puts on each page (Templates.swift).
+    /// Lays the paper out with the generator, around the components its template puts on each page (Templates.swift)
+    /// and around what stays from the paper as it stands: locked pages, their stories, and placed ads and graphics.
     mutating func generateLayout(composer: Composer, seed: UInt64) {
-        layout = LayoutGenerator(issue: self, composer: composer, seed: seed).run()
+        layout = LayoutGenerator(issue: self, composer: composer, seed: seed).run(keeping: layout)
         embedPlacedVersions()
     }
 }

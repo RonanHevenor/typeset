@@ -460,7 +460,8 @@ final class IssueStore {
             for b in p.readingOrder { previous[b.article] = i + 1 }
         }
         let gen = LayoutGenerator(issue: issue, composer: composer, seed: UInt64.random(in: 1...UInt64.max), columns: layout.columns)
-        guard let page = gen.reshuffle(layout.pages[index], number: index + 1, incoming: composed[index].incoming, continuedFrom: previous) else {
+        guard !layout.pages[index].locked,
+              let page = gen.reshuffle(layout.pages[index], number: index + 1, incoming: composed[index].incoming, continuedFrom: previous, pinned: layout.pinnedStories) else {
             NSSound.beep(); return
         }
         layout.pages[index] = page
@@ -468,13 +469,46 @@ final class IssueStore {
         canvasSelection = nil
     }
 
+    // MARK: locked pages
+
+    func isLocked(_ page: Int) -> Bool { issue.layout?.pages[safe: page]?.locked ?? false }
+
+    /// Lock a finished page, or unlock it. A locked page stays as it is through Shuffle Paper, Shuffle Page and
+    /// Clear All Pages, and nothing on it can be moved, resized or removed until it's unlocked.
+    func setLocked(_ on: Bool, page i: Int) {
+        guard let p = issue.layout?.pages[safe: i], p.locked != on else { return }
+        if on, canvasSelection != nil || isMultiSelection, selectionPage == i { select([]) }
+        edit(on ? "Lock Page" : "Unlock Page") { issue.layout!.pages[i].locked = on }
+    }
+
+    func setAllLocked(_ on: Bool) {
+        guard issue.layout != nil else { return }
+        if on { select([]) }
+        edit(on ? "Lock All Pages" : "Unlock All Pages") {
+            for i in issue.layout!.pages.indices { issue.layout!.pages[i].locked = on }
+        }
+    }
+
+    /// Whether a change took something off, put something on, or moved something on a page that was locked before
+    /// it and still is. (Its components may change: an edit to the Folio reaches every page.)
+    private func touchesLockedPage(_ before: IssueLayout?, _ after: IssueLayout?) -> Bool {
+        guard let before, before.hasLockedPages else { return false }
+        let now = Dictionary((after?.pages ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return before.pages.contains { p in
+            guard p.locked else { return false }
+            guard let q = now[p.id] else { return true }
+            return q.locked && (q.stories != p.stories || q.insets != p.insets)
+        }
+    }
+
     // MARK: undo
 
-    /// Wrap a change to the layout so ⌘Z puts it back.
+    /// Wrap a change to the layout so ⌘Z puts it back. A change that reaches a locked page is not made.
     func edit(_ name: String, _ change: () -> Void) {
         let before = issue.layout
         change()
         guard before != issue.layout else { return }
+        if touchesLockedPage(before, issue.layout) { issue.layout = before; pruneSelection(); NSSound.beep(); return }
         registerUndo(before, name)
         scheduleSave()
     }
@@ -496,6 +530,7 @@ final class IssueStore {
         guard editing else { return }
         editing = false
         guard editBefore != issue.layout else { return }
+        if touchesLockedPage(editBefore, issue.layout) { issue.layout = editBefore; pruneSelection(); NSSound.beep(); return }
         // one undo step per gesture, even when two gestures close in one turn of the run loop (a lost drag closed
         // by the next press, or events fed in a row): the step is a group of its own, never merged by the event
         // grouping with what was registered before or after it (IB-16)
@@ -936,6 +971,7 @@ final class IssueStore {
 
     /// Where a dragged item would land if let go at `point` (its top-left corner), in page points.
     func frame(for item: DragItem, on page: Int, at point: CGPoint?) -> CGRect? {
+        guard !isLocked(page) else { return nil }               // nothing lands on a locked page
         let key = "\(item.string)|\(page)|\(point.map { "\(Int($0.x / 4))|\(Int($0.y / 4))" } ?? "-")|\(issue.layout?.hashValue ?? 0)|\(snapOff)"
         if let c = previewCache, c.key == key { return c.rect }
         // over a component's frame that takes it, the item fills the frame: the preview is the frame (phase 5)
@@ -971,6 +1007,7 @@ final class IssueStore {
     /// Put a dragged item on a page, at `point` or where it belongs.
     @discardableResult
     func place(_ item: DragItem, on page: Int, at point: CGPoint? = nil) -> Bool {
+        guard !isLocked(page) else { NSSound.beep(); return false }
         // dropped on a component's frame that takes it: the frame (or its linked group) is filled
         if let point, let t = frameTarget(at: point, on: page, for: item) { fillFrame(item, t); return true }
         return switch item {
@@ -985,6 +1022,7 @@ final class IssueStore {
     /// An image or PDF file dropped straight onto a page: it comes in as a picture (a PDF as an ad) and runs there.
     func dropFile(_ url: URL, on page: Int, at point: CGPoint) {
         let ext = url.pathExtension.lowercased()
+        guard !isLocked(page) else { NSSound.beep(); return }
         guard ["png", "jpg", "jpeg", "tif", "tiff", "heic", "gif", "pdf"].contains(ext),
               let id = addExtra(ext == "pdf" ? .ad : .image, file: url) else { return }
         placeExtra(id, on: page, at: point)
@@ -998,10 +1036,18 @@ final class IssueStore {
         edit("Clear Pages") {
             var l = issue.layout ?? IssueLayout()
             if l.pages.isEmpty { l.columns = HouseStyle.columns(averageCharWidth: HouseStyle.averageCharWidth(of: "")).columns }
+            let old = l.pages, pinned = l.pinnedStories
             l.pages = (0..<max(l.pages.count, 4, issue.pagePlan.keptPageCount)).map { PageLayout(isFront: $0 == 0) }
             l.basis = issue.articles.map(\.id)
             issue.layout = l
             issue.placeTemplateComponents()                        // the template's: the Header on page 1, the Folio on the rest
+            // locked pages stay as they are, and so does every block of their stories on the other pages
+            for (i, p) in old.enumerated() {
+                if p.locked { issue.layout!.pages[i] = p; continue }
+                issue.layout!.pages[i].id = p.id
+                issue.layout!.pages[i].stories = p.stories.filter { pinned.contains($0.article) }
+                issue.layout!.pages[i].insets = p.insets.filter { $0.article.map(pinned.contains) ?? false }
+            }
         }
         canvasSelection = nil
         focusedPage = 0

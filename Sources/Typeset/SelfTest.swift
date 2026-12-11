@@ -386,6 +386,8 @@ enum SelfTest {
         makeComponentChecks(store, data: data) { check($0, $1, $2) }      // SelfTest+make.swift (phase 7: Make Component…)
         makeFixesChecks(store, data: data) { check($0, $1, $2) }          // SelfTest+makeFixes.swift (phase 7 review fixes)
 
+        lockChecks { check($0, $1, $2) }                                  // SelfTest+lock.swift (locked pages, kept ads)
+
         print(failures == 0 ? "all checks passed" : "\(failures) check(s) failed")
         return failures == 0 ? 0 : 1
     }

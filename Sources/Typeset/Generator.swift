@@ -57,24 +57,69 @@ final class LayoutGenerator {
         articles = Dictionary(issue.articles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     }
 
-    func run() -> IssueLayout {
-        let stories = issue.articles.filter { $0.body.contains { !$0.trimmed.isEmpty } }
-        let copy = Markup.plain(stories.flatMap(\.body).joined(separator: " "))
-        let measured = HouseStyle.columns(averageCharWidth: HouseStyle.averageCharWidth(of: copy))
-        grid = Grid(columns: measured.columns)
-        charsPerLine = measured.charsPerLine
+    /// `old`: the paper as it stands. Its locked pages are kept as they are, at their page numbers; every block and
+    /// picture of a story on a locked page stays where it is on the other pages too; and ads and graphics stay on
+    /// the pages they were placed on. The rest of the stories are laid out again in the room that leaves.
+    func run(keeping old: IssueLayout? = nil) -> IssueLayout {
+        let pinned = old?.pinnedStories ?? []
+        let stories = issue.articles.filter { a in a.body.contains { !$0.trimmed.isEmpty } && !pinned.contains(a.id) }
+        if let old, old.hasLockedPages {
+            grid = old.grid                              // the locked pages were set on this grid
+            charsPerLine = old.charsPerLine
+        } else {
+            let all = issue.articles.filter { $0.body.contains { !$0.trimmed.isEmpty } }
+            let copy = Markup.plain(all.flatMap(\.body).joined(separator: " "))
+            let measured = HouseStyle.columns(averageCharWidth: HouseStyle.averageCharWidth(of: copy))
+            grid = Grid(columns: measured.columns)
+            charsPerLine = measured.charsPerLine
+        }
+        // a story's picture or pull quote that sits on a locked page isn't placed a second time
+        var usedArt: Set<Photo.ID> = [], usedQuotes: Set<Article.ID> = []
+        for p in old?.pages ?? [] where p.locked {
+            for i in p.insets {
+                if let ph = i.photo { usedArt.insert(ph) }
+                if i.kind == .pullQuote, let a = i.article { usedQuotes.insert(a) }
+            }
+        }
+        func item(_ a: Article) -> Item {
+            Item(article: a, photos: a.photos.filter { !usedArt.contains($0.id) }, quote: !usedQuotes.contains(a.id))
+        }
+        /// What stays on an unlocked page: blocks and art of pinned stories, and its ads and graphics.
+        func kept(_ i: Int) -> (stories: [StoryBlock], insets: [Inset]) {
+            guard let p = old?.pages[safe: i], !p.locked else { return ([], []) }
+            return (p.stories.filter { pinned.contains($0.article) },
+                    p.insets.filter { $0.kind == .extra || ($0.article.map(pinned.contains) ?? false) })
+        }
 
-        let (front, jumps) = frontPage(stories)
-        var pages = [front]
-        var queue = stories.dropFirst(2).map { Item(article: $0, photos: $0.photos, quote: true) } + jumps
-        while !queue.isEmpty {
+        var pages: [PageLayout] = []
+        var queue: [Item]
+        if let front = old?.pages.first, front.locked {
+            pages.append(front)
+            queue = stories.map(item)
+        } else {
+            let k = kept(0)
+            let (front, jumps, taken) = frontPage(stories, kept: k)
+            pages.append(front)
+            queue = stories.dropFirst(taken).map(item) + jumps
+        }
+        let oldCount = old?.pages.count ?? 0
+        /// Whether a page of the old paper from `i` on has to keep its number: a locked page, or one with something kept.
+        func keptLater(_ i: Int) -> Bool {
+            i < oldCount && (i..<oldCount).contains { j in old!.pages[j].locked || !kept(j).stories.isEmpty || !kept(j).insets.isEmpty }
+        }
+        while !queue.isEmpty || keptLater(pages.count) {
+            let n = pages.count
+            if let p = old?.pages[safe: n], p.locked { pages.append(p); continue }
             var page = PageLayout()
-            page.components = issue.templateComponents(forPage: pages.count, isFront: false)
-            pageTop = Self.top(of: page)
-            // a component placed lower down on the template's page is planned around, as an ad is
-            fixed = page.components.filter { $0.frame.rect.minY >= HouseStyle.insideTop }.map { Composer.wrap($0.frame.rect) }
-            var next = nextPage(&queue, number: pages.count + 1)
-            fixed = []
+            page.components = issue.templateComponents(forPage: n, isFront: false)
+            let k = kept(n)
+            setRegion(for: page, kept: k, isFront: false)
+            var next = PageLayout()
+            if !queue.isEmpty, region.bottom - region.top >= 160 { next = nextPage(&queue, number: n + 1) }
+            resetRegion()
+            if let id = old?.pages[safe: n]?.id { next.id = id }
+            next.stories += k.stories
+            next.insets += k.insets
             next.components = page.components
             pages.append(next)
         }
@@ -89,11 +134,55 @@ final class LayoutGenerator {
                            basis: issue.articles.map(\.id), seed: seed)
     }
 
+    /// The part of the page being planned: the columns and the band between `top` and `bottom` that the stories
+    /// fill. The whole live area, unless something that stays put (a block of a pinned story, an ad across the
+    /// page) takes part of it: then the biggest free rectangle on the column grid.
+    private var region: (cols: Range<Int>, top: CGFloat, bottom: CGFloat) = (0..<3, HouseStyle.insideTop, HouseStyle.bottom)
+    private var pageTop: CGFloat { region.top }
+
+    private func resetRegion() { region = (0..<grid.columns, HouseStyle.insideTop, HouseStyle.bottom); fixed = [] }
+
+    /// Sets `region` and `fixed` for a page with these things staying on it.
+    private func setRegion(for page: PageLayout, kept: (stories: [StoryBlock], insets: [Inset]), isFront: Bool) {
+        let top = Self.top(of: page)
+        let extras = Dictionary(issue.extras.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var solid = kept.stories.map(\.frame.rect)                 // nothing is planned over these
+        var around: [CGRect] = []                                  // the stories wrap around these
+        for i in kept.insets {
+            guard let g = composer.geometry(i, i.article.flatMap { articles[$0] }, i.extra.flatMap { extras[$0] }) else { continue }
+            if i.kind == .extra, g.full.width >= HouseStyle.liveWidth - 2 { solid.append(g.full) }      // an ad across the page
+            else if i.kind == .extra || !kept.stories.contains(where: { $0.frame.rect.intersects(g.full) }) { around.append(Composer.wrap(g.full)) }
+        }
+        // a component placed lower down on the template's page is planned around, as an ad is
+        around += page.components.filter { $0.frame.rect.minY >= (isFront ? HouseStyle.Front.leadTop : HouseStyle.insideTop) }.map { Composer.wrap($0.frame.rect) }
+        fixed = around
+        region = (0..<grid.columns, top, HouseStyle.bottom)
+        guard !solid.isEmpty else { return }
+        var best: (area: CGFloat, cols: Range<Int>, top: CGFloat, bottom: CGFloat)?
+        for c0 in 0..<grid.columns {
+            for c1 in c0..<grid.columns {
+                let x0 = grid.x(c0), x1 = grid.x(c1) + grid.colWidth
+                let inWay = solid.filter { $0.maxX > x0 + 1 && $0.minX < x1 - 1 }
+                // the free bands between what's in the way, top to bottom
+                var edges: [(CGFloat, CGFloat)] = []
+                var y = top
+                for f in inWay.sorted(by: { $0.minY < $1.minY }) {
+                    if f.minY - HouseStyle.moduleGap > y { edges.append((y, f.minY - HouseStyle.moduleGap)) }
+                    y = max(y, f.maxY + HouseStyle.moduleGap)
+                }
+                if HouseStyle.bottom > y { edges.append((y, HouseStyle.bottom)) }
+                for (a, b) in edges where b - a >= 160 {
+                    let area = (x1 - x0) * (b - a)
+                    if best == nil || area > best!.area + 1 { best = (area, c0..<(c1 + 1), a, b) }
+                }
+            }
+        }
+        region = best.map { ($0.cols, $0.top, $0.bottom) } ?? (0..<grid.columns, top, top)
+    }
+
     /// Pictures that stay where they are while a page is re-planned (its ads and graphics, and art of stories not
     /// on it): the stories are sized to wrap around them, as they will when set.
     private var fixed: [CGRect] = []
-    /// Where the page being planned starts: the house top, or under the components placed across it.
-    private var pageTop: CGFloat = HouseStyle.insideTop
 
     /// Where a page's stories start: the house top for the page, or just under a placed component that reaches
     /// below it (display type keeps `displayClearance` from a picture's edge). Only a component that starts above
@@ -105,16 +194,16 @@ final class LayoutGenerator {
 
     /// Re-plan one inside page with the same stories and pictures. Ads, graphics and other stories' art placed on
     /// the page stay put; the page's own stories are planned around them. Placed components stay too, with what fills them.
-    func reshuffle(_ page: PageLayout, number: Int, incoming: [Article.ID: Int], continuedFrom: [Article.ID: Int]) -> PageLayout? {
-        let own = Set(page.stories.map(\.article))
+    /// `pinned`: stories with a block on a locked page; their blocks here stay as they are too.
+    func reshuffle(_ page: PageLayout, number: Int, incoming: [Article.ID: Int], continuedFrom: [Article.ID: Int], pinned: Set<Article.ID> = []) -> PageLayout? {
+        let stay = page.stories.filter { pinned.contains($0.article) }
+        let own = Set(page.stories.map(\.article)).subtracting(pinned)
         let kept = page.insets.filter { $0.kind == .extra || !($0.article.map(own.contains) ?? false) }
-        let extras = Dictionary(issue.extras.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        fixed = kept.compactMap { i in
-            composer.geometry(i, i.article.flatMap { articles[$0] }, i.extra.flatMap { extras[$0] }).map { Composer.wrap($0.full) }
-        } + page.components.map { Composer.wrap($0.frame.rect) }      // placed components stay put, with their fills
-        pageTop = Self.top(of: page)
-        defer { fixed = []; pageTop = HouseStyle.insideTop }
-        let items = page.stories.compactMap { b -> Item? in
+        setRegion(for: page, kept: (stay, kept), isFront: false)
+        fixed += page.components.map { Composer.wrap($0.frame.rect) }      // placed components stay put, with their fills
+        defer { resetRegion() }
+        guard region.bottom - region.top >= 160 else { return nil }
+        let items = page.stories.filter { !pinned.contains($0.article) }.compactMap { b -> Item? in
             guard let a = articles[b.article] else { return nil }
             let shown = Set(page.insets.filter { $0.article == a.id && $0.kind == .photo }.compactMap(\.photo))
             return Item(article: a, start: incoming[a.id] ?? 0, continuedFrom: continuedFrom[a.id],
@@ -124,6 +213,7 @@ final class LayoutGenerator {
         guard !items.isEmpty, let plan = bestPlan(items) else { return nil }
         var p = self.page(from: plan, items: items)
         p.id = page.id
+        p.stories += stay
         p.insets += kept
         p.components = page.components
         return p
@@ -131,21 +221,29 @@ final class LayoutGenerator {
 
     // MARK: front page
 
-    private func frontPage(_ stories: [Article]) -> (PageLayout, [Item]) {
+    /// The front page, with the top stories in its slots. `kept` stays on it (blocks of pinned stories, ads): a slot
+    /// one of them is in is left alone. Returns the page, what jumps inside, and how many of the stories it took.
+    private func frontPage(_ stories: [Article], kept: (stories: [StoryBlock], insets: [Inset]) = ([], [])) -> (PageLayout, [Item], Int) {
         typealias F = HouseStyle.Front
         var page = PageLayout(isFront: true)
         page.components = issue.templateComponents(forPage: 0, isFront: true)     // the template's front page (the Header)
         let top = Self.top(of: page)
         // a component placed lower down on the template's front page is planned around, as on an inside page: the
         // stories wrap around it, and a picture that would land on it goes inside with the jump instead
-        fixed = page.components.filter { $0.frame.rect.minY >= F.leadTop }.map { Composer.wrap($0.frame.rect) }
-        defer { fixed = [] }
+        setRegion(for: page, kept: kept, isFront: true)
+        defer { resetRegion() }
         var jumps: [Item] = []
-        let slots: [(top: CGFloat, bottom: CGFloat, size: CGFloat)] = stories.count > 1
+        var slots: [(top: CGFloat, bottom: CGFloat, size: CGFloat)] = stories.count + kept.stories.count > 1
             ? [(top, max(top + 1, F.leadBottom), HouseStyle.frontLeadHeadline), (max(top, F.secondTop), HouseStyle.bottom, HouseStyle.frontSecondHeadline)]
             : [(top, HouseStyle.bottom, HouseStyle.frontLeadHeadline)]
+        slots.removeAll { slot in
+            let r = CGRect(x: HouseStyle.margin, y: slot.top + 2, width: HouseStyle.liveWidth, height: slot.bottom - slot.top - 4)
+            return kept.stories.contains { $0.frame.rect.intersects(r) }
+        }
+        var taken = 0
         for (k, slot) in slots.enumerated() where k < stories.count {
             let a = stories[k]
+            taken += 1
             let frame = CGRect(x: HouseStyle.margin, y: slot.top, width: HouseStyle.liveWidth, height: slot.bottom - slot.top)
             page.stories.append(StoryBlock(article: a.id, frame: Box(frame), columns: grid.columns, headlineSize: slot.size))
             var used: Set<Photo.ID> = []
@@ -197,7 +295,8 @@ final class LayoutGenerator {
                 jumps.append(Item(article: a, start: r.end, continuedFrom: 1, photos: a.photos.filter { !used.contains($0.id) }, quote: true))
             }
         }
-        return (page, jumps)
+        page.stories += kept.stories; page.insets += kept.insets
+        return (page, jumps, taken)
     }
 
     /// Front stories don't have to jump. One that runs a little long is set tight (copyfit's comfortable range)
@@ -269,15 +368,15 @@ final class LayoutGenerator {
     }
 
     private func fullPage(_ item: Item, number: Int) -> (PageLayout, Item?) {
-        let frame = CGRect(x: HouseStyle.margin, y: pageTop, width: HouseStyle.liveWidth, height: HouseStyle.bottom - pageTop)
-        let n = grid.columns
+        let n = region.cols.count
+        let frame = CGRect(x: grid.x(region.cols.lowerBound), y: region.top, width: grid.span(n), height: region.bottom - region.top)
         let size = headlineSize(item.article, width: frame.width, columns: n)
         let insets = place(item, in: frame, columns: n, variant: Variant(spot: item.photos.isEmpty ? .none : .top, second: false, quote: false), headlineSize: size)
         var page = PageLayout()
         page.stories = [StoryBlock(article: item.article.id, frame: Box(frame), columns: n, headlineSize: size)]
         page.insets = insets
         let r = composer.setBlock(item.article, frame: frame, columns: n, headlineSize: size, start: item.start,
-                                  continuedFrom: item.continuedFrom, jumpTo: number + 1, avoid: wrapRects(insets), into: nil)
+                                  continuedFrom: item.continuedFrom, jumpTo: number + 1, avoid: wrapRects(insets) + fixed, into: nil)
         guard r.jumped else { return (page, nil) }
         let used = Set(insets.compactMap(\.photo))
         return (page, Item(article: item.article, start: r.end, continuedFrom: number,
@@ -296,17 +395,17 @@ final class LayoutGenerator {
 
     /// How much of the page's body space the modules' text uses.
     private func fill(_ modules: [Module]) -> Double {
-        let room = Double(grid.columns) * Double((HouseStyle.bottom - pageTop) / HouseStyle.leading)
+        let room = Double(region.cols.count) * Double((region.bottom - pageTop) / HouseStyle.leading)
         return 1 - whitespace(modules) / room
     }
 
     /// Empty body lines: slack inside modules plus the space under the lowest module in each column.
     private func whitespace(_ modules: [Module]) -> Double {
         var s = modules.reduce(0.0) { $0 + Double($1.slack) }
-        for c in 0..<grid.columns {
+        for c in region.cols {
             let x = grid.x(c) + 1
             let bottom = modules.filter { $0.frame.minX <= x && $0.frame.maxX >= x }.map(\.frame.maxY).max() ?? pageTop
-            s += Double(max(0, HouseStyle.bottom - bottom) / HouseStyle.leading)
+            s += Double(max(0, region.bottom - bottom) / HouseStyle.leading)
         }
         return s
     }
@@ -320,7 +419,7 @@ final class LayoutGenerator {
                 let picks = items.map { _ in rng.next() }
                 var best: (score: Double, modules: [Module])?
                 for scale: CGFloat in grow ? [1, 1.2, 1.4, 1.6, 1.8] : [1] {
-                    guard let ms = realize(t, cols: 0..<grid.columns, top: pageTop, bottom: HouseStyle.bottom,
+                    guard let ms = realize(t, cols: region.cols, top: pageTop, bottom: region.bottom,
                                            items: items, attempt: Attempt(picks: picks, scale: scale)) else { break }
                     // a story's own pictures don't land on an ad or graphic that stays on the page
                     if !fixed.isEmpty, ms.contains(where: { m in m.insets.contains { i in fixed.contains { $0.intersects(i.frame.rect) } } }) { continue }
@@ -347,10 +446,10 @@ final class LayoutGenerator {
             if perColumn < 12 { s += (12 - perColumn) * Double(m.columns) * 1.5 }         // a few lines strung across a wide head
         }
         let g = grid
-        for c in 0..<g.columns {
+        for c in region.cols {
             let x = g.x(c) + 1
             guard let m = modules.filter({ $0.frame.minX <= x && $0.frame.maxX >= x }).max(by: { $0.frame.maxY < $1.frame.maxY }) else { continue }
-            let gap = Double(HouseStyle.bottom - m.frame.maxY) / Double(HouseStyle.leading)
+            let gap = Double(region.bottom - m.frame.maxY) / Double(HouseStyle.leading)
             let absorbable = Double(m.lines) / Double(m.columns) * 0.07 + (m.insets.isEmpty ? 0 : 3)
             if gap > absorbable { s += (gap - absorbable) * 3 }
         }
@@ -367,7 +466,7 @@ final class LayoutGenerator {
                 j != i && ms[j].frame.minY >= f.maxY - 1 && ms[j].frame.maxX > f.minX + 1 && ms[j].frame.minX < f.maxX - 1
             }
             guard !below else { continue }
-            let spare = HouseStyle.bottom - f.maxY
+            let spare = region.bottom - f.maxY
             guard spare > 1 else { continue }
             ms[i].frame.size.height += spare
             ms[i].slack += Int(spare / HouseStyle.leading)
@@ -422,7 +521,7 @@ final class LayoutGenerator {
     }
 
     private func templates(_ k: Int) -> [Slice] {
-        let c = grid.columns, wide = c - 1
+        let c = region.cols.count, wide = c - 1
         var t: [Slice]
         switch k {
         case 1:

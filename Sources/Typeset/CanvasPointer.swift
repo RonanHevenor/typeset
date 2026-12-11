@@ -199,7 +199,28 @@ struct PageItemMenu: View {
         case .component(let id):
             if let c = page?.components.first(where: { $0.id == id }) { ComponentMenu(pageIndex: index, placed: c, frame: frame) }
         case nil:
-            EmptyView()
+            if !store.isEditingTemplate, let page { PageCommands(index: index, page: page) }
+        }
+    }
+}
+
+/// What can be done to a whole page: in the menu on its thumbnail and on its empty paper.
+struct PageCommands: View {
+    @Environment(IssueStore.self) private var store
+    let index: Int
+    let page: PageLayout
+
+    var body: some View {
+        let count = store.issue.layout?.pages.count ?? 0
+        Button(page.locked ? "Unlock Page" : "Lock Page") { store.setLocked(!page.locked, page: index) }
+        Divider()
+        if !page.isFront { Button("Shuffle Page") { store.shufflePage(index) }.disabled(page.locked) }
+        Button("Fill Holes") { store.fillHoles(on: index) }.disabled(page.locked)
+        Button("Add Page After") { store.addPage(after: index) }
+        Divider()
+        Button("Clear Page") { store.clearPage(index) }.disabled(page.locked)
+        if !page.isFront, count > 1 {
+            Button("Remove Page", role: .destructive) { store.removePage(index) }.disabled(page.locked)
         }
     }
 }

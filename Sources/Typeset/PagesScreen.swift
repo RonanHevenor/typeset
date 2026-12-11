@@ -53,6 +53,9 @@ struct PageNavigator: View {
                     PageRenderView(page: pages[i])
                         .frame(width: 104, height: 104 * HouseStyle.page.height / HouseStyle.page.width)
                         .shadow(color: .black.opacity(0.2), radius: 1.5, y: 1)
+                        .overlay(alignment: .bottomTrailing) {
+                            if store.isLocked(i) { LockBadge(size: 18).offset(x: 6, y: 6) }
+                        }
                         .overlay(alignment: .topTrailing) {
                             if pages[i].hasProblems {
                                 Image(systemName: "exclamationmark.circle.fill")
@@ -70,16 +73,8 @@ struct PageNavigator: View {
                 .padding(.vertical, 6)
                 .tag(i)
                 .contextMenu {
-                    if store.isEditingTemplate { TemplatePageMenu(index: i, count: pages.count) } else {
-                    if !pages[i].isFront { Button("Shuffle Page") { store.shufflePage(i) } }
-                    if !pages[i].holes.isEmpty { Button("Fill Holes") { store.fillHoles(on: i) } }
-                    Button("Add Page After") { store.addPage(after: i) }
-                    Divider()
-                    Button("Clear Page") { store.clearPage(i) }
-                    if !pages[i].isFront, pages.count > 1 {
-                        Button("Remove Page", role: .destructive) { store.removePage(i) }
-                    }
-                    }
+                    if store.isEditingTemplate { TemplatePageMenu(index: i, count: pages.count) }
+                    else if let p = store.issue.layout?.pages[safe: i] { PageCommands(index: i, page: p) }
                 }
             }
             .onMove(perform: store.isEditingTemplate ? { from, to in
@@ -223,6 +218,19 @@ struct CanvasStatusBar: View {
     }
 }
 
+/// The mark of a locked page: a black tile with the padlock in the rainbow, as the app's main buttons are.
+struct LockBadge: View {
+    var size: CGFloat = 22
+    var body: some View {
+        Image(systemName: "lock.fill")
+            .font(.system(size: size * 0.5, weight: .bold))
+            .foregroundStyle(Theme.rainbow)
+            .frame(width: size, height: size)
+            .background(Circle().fill(Color.black.opacity(0.92)))
+            .accessibilityLabel("Locked")
+    }
+}
+
 struct StaleBanner: View {
     @Environment(IssueStore.self) private var store
     var body: some View {
@@ -321,7 +329,19 @@ struct PageCard: View {
         let spare = stories.reduce(0.0) { $0 + (fits[$1]?.spare ?? 0) }
         let short = stories.reduce(0.0) { $0 + (fits[$1]?.short ?? 0) }
         let empty = (layout?.stories.isEmpty ?? true) && (layout?.insets.isEmpty ?? true)
+        let locked = layout?.locked ?? false
         return HStack(spacing: 8) {
+            if !store.isEditingTemplate {
+                Button { store.setLocked(!locked, page: index) } label: {
+                    Image(systemName: locked ? "lock.fill" : "lock.open")
+                        .foregroundStyle(locked ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(.tertiary))
+                        .frame(width: 18)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .buttonStyle(.borderless)
+                .help(locked ? "Unlock this page" : "Lock this page: shuffling and regenerating leave it as it is")
+                .accessibilityLabel(locked ? "Unlock Page" : "Lock Page")
+            }
             Text(page.isFront ? "Front Page" : "Page \(index + 1)")
                 .fontWeight(.semibold)
             if !page.section.isEmpty, !page.isFront {
@@ -352,18 +372,18 @@ struct PageCard: View {
                     .help("Set as tight as allowed, the stories here could give up this much: drop an ad or graphic in and they tighten")
             }
             Spacer()
-            if !page.holes.isEmpty, !empty {
+            if !page.holes.isEmpty, !empty, !locked {
                 Button { withAnimation(.snappy) { store.fillHoles(on: index) } } label: {
                     Label("Fill Holes", systemImage: "arrow.down.to.line")
                 }
                 .buttonStyle(.borderless)
                 .help("Run the story above each hole down into it; copyfitting loosens its text to fill")
             }
-            if empty, !page.isFront, (store.issue.layout?.pages.count ?? 0) > 1 {
+            if empty, !locked, !page.isFront, (store.issue.layout?.pages.count ?? 0) > 1 {
                 Button { store.removePage(index) } label: { Label("Remove Page", systemImage: "minus.rectangle.portrait") }
                     .buttonStyle(.borderless)
             }
-            if !page.isFront, !empty {
+            if !page.isFront, !empty, !locked {
                 Button { withAnimation(.snappy) { store.shufflePage(index) } } label: {
                     Label("Shuffle Page", systemImage: "dice")
                 }
