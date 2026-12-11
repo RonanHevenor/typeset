@@ -76,10 +76,8 @@ struct TypesetApp: App {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(store.issue.stage == .pages)
                 Button("Shuffle Paper") { store.generate() }
-                    .keyboardShortcut("r", modifiers: [.command, .shift])
                     .disabled(store.issue.stage != .pages)
                 Button("Shuffle This Page") { if let p = store.focusedPage { store.shufflePage(p) } }
-                    .keyboardShortcut("r")
                     .disabled(store.issue.stage != .pages || store.focusedPage.map { $0 == 0 || store.isLocked($0) } ?? true)
                 Button("Add Page") { store.addPage() }
                     .disabled(store.issue.layout == nil)

@@ -374,11 +374,12 @@ struct PageCard: View {
             if !store.isEditingTemplate {
                 Button { store.setLocked(!locked, page: index) } label: {
                     Image(systemName: locked ? "lock.fill" : "lock.open")
-                        .foregroundStyle(locked ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(.tertiary))
+                        .foregroundStyle(locked ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(.primary))   // the open padlock plain, never the accent
                         .frame(width: 18)
                         .contentTransition(.symbolEffect(.replace))
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .help(locked ? "Unlock this page" : "Lock this page: shuffling and regenerating leave it as it is")
                 .accessibilityLabel(locked ? "Unlock Page" : "Lock Page")
             }

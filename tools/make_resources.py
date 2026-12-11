@@ -99,9 +99,9 @@ def staff():
     json.dump(people, open(os.path.join(RES, "staff.json"), "w"), indent=1)
 
 def icon():
-    """II, for Typeset 2: a black tile with the Mac icon's corners with a
-    thick border round it and two orbs inside, a large one and a small one on the diagonal, for the 2. Border and orbs are one left-to-right
-    rainbow. (ICON_MARK=bars draws a Roman numeral II instead, its stems running from the border at the top to
+    """Three orbs, for Typeset 3: a black tile with the Mac icon's corners with a
+    thick border round it and three orbs inside, up the diagonal from large to small. Border and orbs are one left-to-right
+    rainbow. (ICON_MARK=bars draws Typeset 2's Roman numeral II instead, its stems running from the border at the top to
     the border at the bottom.)
     ICON_BORDER and ICON_STEM are their widths and ICON_GAP the space between the stems, as fractions of the tile.
     (Earlier icons: a figure, ICON_STYLE=text ICON_TEXT=2; a free-standing II with its own bars, ICON_STYLE=text
@@ -167,14 +167,11 @@ def icon():
         d.rounded_rectangle(**squircle(box), fill=255)
         d.rounded_rectangle(**squircle((box[0] + line, box[1] + line, box[2] - line, box[3] - line), inset=line), fill=0)
         cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-        if os.environ.get("ICON_MARK", "orbs") == "orbs":          # two orbs on the diagonal, for the 2
-            # a large orb low on the left and a small one up to its right, on the diagonal
-            big = float(os.environ.get("ICON_ORB", "0.36")) * t
-            small = float(os.environ.get("ICON_ORB_SMALL", "0.2")) * t
-            bx, by = cx - 0.1 * t, cy + 0.1 * t
-            sx, sy = cx + 0.2 * t, cy - 0.2 * t
-            d.ellipse((bx - big / 2, by - big / 2, bx + big / 2, by + big / 2), fill=255)
-            d.ellipse((sx - small / 2, sy - small / 2, sx + small / 2, sy + small / 2), fill=255)
+        if os.environ.get("ICON_MARK", "orbs") == "orbs":          # three orbs on the diagonal, for the 3
+            # three orbs up the diagonal, each smaller than the last: (size, across, down) as fractions of the tile
+            for size, ox, oy in ((0.32, -0.15, 0.15), (0.22, 0.07, -0.07), (0.14, 0.23, -0.23)):
+                r, x, y = size * t / 2, cx + ox * t, cy + oy * t
+                d.ellipse((x - r, y - r, x + r, y + r), fill=255)
         else:                                                      # ICON_MARK=bars: a II, its stems meeting the border
             d.rectangle((cx - gap / 2 - stem, box[1] + line / 2, cx - gap / 2, box[3] - line / 2), fill=255)
             d.rectangle((cx + gap / 2, box[1] + line / 2, cx + gap / 2 + stem, box[3] - line / 2), fill=255)
