@@ -159,8 +159,8 @@ def icon():
         box = [v * scale for v in TILE]
         t = T * scale
         line = float(os.environ.get("ICON_BORDER", "0.095")) * t
-        stem = float(os.environ.get("ICON_STEM_WIDTH", "0.095")) * t
-        gap = float(os.environ.get("ICON_GAP", "0.12")) * t
+        stem = float(os.environ.get("ICON_STEM_WIDTH", "0.14")) * t
+        gap = float(os.environ.get("ICON_GAP", "0.2")) * t
         m = Image.new("L", (n, n), 0)
         d = ImageDraw.Draw(m)
         d.rounded_rectangle(**squircle(box), fill=255)
