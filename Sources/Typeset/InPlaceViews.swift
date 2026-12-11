@@ -59,8 +59,6 @@ struct MultiSelectionControls: View {
             Text("\(items.count) items").font(.headline)
             Text(items.map { store.name(of: $0) }.sorted().joined(separator: ", "))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(4)
-            Text("Drag any of them to move them all; the arrow keys nudge them, Delete removes them. ⇧-click adds or takes out an item.")
-                .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Make Component…") { store.makeComponentCommand() }
                 Button("Delete", role: .destructive) { store.deleteSet() }
@@ -152,11 +150,9 @@ struct InPlaceInspector: View {
         EditorInspector(inPlace: true) {
             Section("In Place") {
                 let label = store.placedComponent(edit.placed).map { store.componentLabel($0.placed) } ?? edit.editor.name
-                Text("Editing \(label) on page \(edit.page + 1). The rest of the paper waits until you're done.")
+                Text("Editing \(label) on page \(edit.page + 1)")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button("Done") { store.leaveInPlace() }
-                Text("Done keeps the changes on this page only (“\(edit.editor.name) custom”). Then Save as New Version or Revert, on its right-click menu or here.")
-                    .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
         .environment(edit.editor)

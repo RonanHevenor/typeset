@@ -124,6 +124,7 @@ extension IssueStore {
     func pointerDown(at p: CGPoint, on page: Int, modifiers: PointerModifiers = [], clickCount: Int = 1) {
         if pointer.isActive { pointerCancelled() }
         guard inPlace == nil else { return }                    // while a component is edited in place, the pages take no clicks
+        if isLocked(page) { lockBump = (page, (lockBump?.count ?? 0) + 1) }      // a press on a locked page: its padlock answers
         let h = hit(at: p, on: page)
         var s = PointerState(phase: .pressed, page: page, down: p, clickCount: clickCount, hit: h)
         s.shift = modifiers.contains(.shift)

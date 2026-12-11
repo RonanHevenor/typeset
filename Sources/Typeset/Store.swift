@@ -327,23 +327,28 @@ final class IssueStore {
     var showInspector = UserDefaults.standard.object(forKey: "showInspector") as? Bool ?? true {
         didSet { UserDefaults.standard.set(showInspector, forKey: "showInspector") }
     }
+    /// Stories whose pictures the inspector shows in full, in rows, and not as one row that scrolls.
+    var expandedArt: Set<Article.ID> = []
+    func toggleArt(_ id: Article.ID) { if expandedArt.contains(id) { expandedArt.remove(id) } else { expandedArt.insert(id) } }
     /// Whether the window's sidebar (the stories, the page thumbnails) is showing.
     var showSidebar = true
-    var sidebarVisibility: NavigationSplitViewVisibility {
-        get { showSidebar ? .all : .detailOnly }
-        set { showSidebar = newValue != .detailOnly }
-    }
     /// Bumped by Reset Layout: the window's panes are built again at their starting widths.
     var layoutResets = 0
+
+    /// How wide each step's sidebar has been dragged; a step not in here is at the width it starts with.
+    var sidebarWidths: [String: CGFloat] = UserDefaults.standard.dictionary(forKey: "sidebarWidths") as? [String: CGFloat] ?? [:] {
+        didSet { UserDefaults.standard.set(sidebarWidths, forKey: "sidebarWidths") }
+    }
 
     /// Window › Reset Layout: the sidebar and the inspector back, at the widths they start with.
     func resetLayout() {
         let d = UserDefaults.standard
         for key in d.dictionaryRepresentation().keys where key.hasPrefix("NSSplitView Subview Frames") { d.removeObject(forKey: key) }
+        sidebarWidths = [:]
         showSidebar = true
         showInspector = true
         layoutResets += 1
-        DispatchQueue.main.async { [self] in if issue.stage == .pages { zoomToFit() } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [self] in if issue.stage == .pages { zoomToFit() } }   // once the panes have their widths
     }
     /// The selected item when one is selected; nil when nothing is, or when several are (then `selectionSet` holds
     /// them: Store+MultiSelect.swift). Setting it selects that one item alone.
@@ -380,6 +385,41 @@ final class IssueStore {
     @ObservationIgnored private var previewCache: (key: String, rect: CGRect?)?
 
     func zoomToFit() { zoom = ((canvasViewport.width - 96) / HouseStyle.page.width).clamped(0.25, 2) }
+
+    /// Go to the next page, after the one in view, that `has` the problem; round to the first again after the last.
+    func showNextProblem(_ has: (ComposedPage) -> Bool) {
+        let pages = displayPages
+        guard !pages.isEmpty else { return }
+        let from = focusedPage ?? -1
+        let order = Array((from + 1)..<pages.count) + Array(0..<min(from + 1, pages.count))
+        guard let next = order.first(where: { has(pages[$0]) }) else { return }
+        if focusedPage == next { focusedPage = nil }            // the same page again still scrolls back to it
+        focusedPage = next
+    }
+
+    /// The Content step, with this story open in the editor.
+    func editStory(_ id: Article.ID) {
+        guard issue.articles.contains(where: { $0.id == id }) else { return }
+        leaveInPlace()
+        search = ""
+        selection = id
+        issue.stage = .stories
+        scheduleSave()
+    }
+
+    /// The Pages step, at this story's first block, selected.
+    func showOnPage(_ id: Article.ID) {
+        guard let l = issue.layout else { return }
+        for (i, p) in l.pages.enumerated() {
+            if let b = p.readingOrder.first(where: { $0.article == id }) {
+                issue.stage = .pages
+                focusedPage = i
+                if !p.locked { canvasSelection = .block(b.id) }
+                scheduleSave()
+                return
+            }
+        }
+    }
 
     /// The edge or corner of the selected item under a point on a page, in page points (`CanvasHitTest`).
     func zone(at p: CGPoint, on page: Int) -> ResizeZone? { hit(at: p, on: page).edge }
@@ -488,6 +528,9 @@ final class IssueStore {
     }
 
     // MARK: locked pages
+
+    /// The locked page last pressed, and how many presses that makes: its padlock bounces.
+    var lockBump: (page: Int, count: Int)?
 
     func isLocked(_ page: Int) -> Bool { issue.layout?.pages[safe: page]?.locked ?? false }
 

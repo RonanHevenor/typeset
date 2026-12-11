@@ -11,16 +11,12 @@ struct PagesScreen: View {
     var body: some View {
         @Bindable var store = store
         let pages = store.displayPages
-        NavigationSplitView(columnVisibility: $store.sidebarVisibility) {
+        SidebarSplit(name: "pages", ideal: 168, range: 140...260) {
             PageNavigator(pages: pages)
-                .navigationSplitViewColumnWidth(min: 150, ideal: 168, max: 220)
-                .toolbar(removing: .sidebarToggle)
         } detail: {
             if pages.isEmpty {
                 ContentUnavailableView {
                     Label("No Paper Yet", systemImage: "newspaper")
-                } description: {
-                    Text("Generate the paper from the stories in priority order.")
                 } actions: {
                     Button("Generate Paper") { store.generate() }.prominent()
                 }
@@ -188,19 +184,28 @@ struct CanvasStatusBar: View {
         let empty = pages.reduce(0.0) { $0 + $1.emptyArea }
         let room = store.fits.values.reduce(0.0) { $0 + $1.spare }
         let hard = store.fits.values.filter { abs($0.level) > Fit.comfortable + 0.001 && $0.overset == 0 }.count
+        let locked = store.issue.layout?.pages.filter(\.locked).count ?? 0
         HStack(spacing: 14) {
             Text("\(pages.count) pages")
+            if locked > 0 {
+                Label(locked == pages.count ? "all locked" : "\(locked) locked", systemImage: "lock.fill").foregroundStyle(.secondary)
+            }
+            // each count is a button: it goes to the next page with that problem
             if overset == 0, blank == 0, empty < 0.05 {
                 Label("No problems", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             } else {
-                if overset > 0 { Label("\(overset) overset", systemImage: "exclamationmark.circle.fill").foregroundStyle(.red) }
-                if blank > 0 { Label("\(blank) blank lines", systemImage: "exclamationmark.circle.fill").foregroundStyle(.red) }
-                if empty >= 0.05 { Label(String(format: "%.1f in² empty", empty), systemImage: "exclamationmark.circle.fill").foregroundStyle(.red) }
+                if overset > 0 {
+                    problem("\(overset) overset", "exclamationmark.circle.fill", .red) { !$0.oversets.isEmpty }
+                }
+                if blank > 0 {
+                    problem("\(blank) blank lines", "exclamationmark.circle.fill", .red) { !$0.blanks.isEmpty }
+                }
+                if empty >= 0.05 {
+                    problem(String(format: "%.1f in² empty", empty), "exclamationmark.circle.fill", .red) { $0.emptyArea > 0.05 }
+                }
             }
             if online > 0 {
-                Label(online == 1 ? "1 story continues online" : "\(online) stories continue online", systemImage: "arrow.up.right.circle.fill")
-                    .foregroundStyle(.orange)
-                    .help("The story didn't finish in print, even set as tight as allowed: its last block ends \"\(HouseStyle.onlineLine)\"")
+                problem(online == 1 ? "1 story continues online" : "\(online) stories continue online", "arrow.up.right.circle.fill", .orange) { !$0.online.isEmpty }
             }
             if hard > 0 {
                 Label(hard == 1 ? "1 story set hard" : "\(hard) stories set hard", systemImage: "exclamationmark.triangle.fill")
@@ -209,8 +214,18 @@ struct CanvasStatusBar: View {
             }
             Spacer()
             Text(String(format: "stories can give up %.0f in²", room)).foregroundStyle(.secondary)
-            Text("\(Int((store.zoom * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary)
-                .help("Zoom: pinch, ⌘+ / ⌘−, ⌘0 to fit, ⌘1 for actual size")
+            Menu {
+                Button("Fit Page Width") { store.zoomToFit() }
+                Divider()
+                ForEach([50, 75, 100, 125, 150, 200], id: \.self) { pct in
+                    Button("\(pct)%") { store.zoom = CGFloat(pct) / 100 }
+                }
+            } label: {
+                Text("\(Int((store.zoom * 100).rounded()))%").monospacedDigit()
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Zoom")
         }
         .font(.caption)
         .padding(.horizontal, 14)
@@ -218,14 +233,24 @@ struct CanvasStatusBar: View {
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
     }
+
+    private func problem(_ title: String, _ symbol: String, _ color: Color, _ has: @escaping (ComposedPage) -> Bool) -> some View {
+        Button { store.showNextProblem(has) } label: {
+            Label(title, systemImage: symbol).foregroundStyle(color)
+        }
+        .buttonStyle(.plain)
+        .help("Go to the next page with this")
+    }
 }
 
 /// The mark of a locked page: a black tile with the padlock in the rainbow, as the app's main buttons are.
 struct LockBadge: View {
     var size: CGFloat = 22
+    var bounce = 0
     var body: some View {
         Image(systemName: "lock.fill")
             .font(.system(size: size * 0.5, weight: .bold))
+            .symbolEffect(.bounce, value: bounce)
             .foregroundStyle(Theme.rainbow)
             .frame(width: size, height: size)
             .background(Circle().fill(Color.black.opacity(0.92)))
@@ -239,8 +264,8 @@ struct StaleBanner: View {
         HStack(spacing: 10) {
             Image(systemName: "arrow.triangle.2.circlepath")
                 .foregroundStyle(Theme.nameplateRed)
-            Text("Stories or their order changed since this paper was generated.")
-            Button("Regenerate") { store.generate() }
+            Text("Stories changed since this paper was made")
+            Button("Shuffle Paper") { store.generate() }
                 .buttonStyle(.borderless)
                 .fontWeight(.semibold)
         }
@@ -314,6 +339,19 @@ struct PageCard: View {
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .overlay(alignment: .topTrailing) {
+                if layout?.locked == true {
+                    Button { store.setLocked(false, page: index) } label: {
+                        LockBadge(size: 30, bounce: store.lockBump?.page == index ? store.lockBump!.count : 0)
+                    }
+                    .buttonStyle(.plain)
+                    .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+                    .offset(x: 12, y: -12)
+                    .help("Locked. Click to unlock this page")
+                    .transition(.scale.combined(with: .opacity))
+                }
+            }
+            .animation(.snappy, value: layout?.locked)
             .overlay {
                 if store.dropTarget == index {
                     Rectangle().strokeBorder(Color(nsColor: .controlAccentColor), lineWidth: 2).allowsHitTesting(false)
@@ -567,6 +605,8 @@ struct BlockMenu: View {
 
     var body: some View {
         let pageCount = store.issue.layout?.pages.count ?? 0
+        Button("Edit Story") { store.editStory(block.article) }
+        Divider()
         Menu("Columns") {
             ForEach(1...max(1, store.grid.columns), id: \.self) { n in
                 Button(n == 1 ? "1 Column" : "\(n) Columns") { store.setColumns(n, block: block.id) }
@@ -819,8 +859,6 @@ struct LayoutInspector: View {
                     ForEach(parked) { a in storyRow(a, status: nil, fit: nil) }
                 } header: {
                     Label("On Hold", systemImage: "tray")
-                } footer: {
-                    Text("Not on any page. Drag one onto a page to place it.").foregroundStyle(.secondary)
                 }
             }
             if !store.isEditingTemplate {                      // a template has only components
@@ -830,9 +868,6 @@ struct LayoutInspector: View {
                 }
             } header: {
                 Text("Stories")
-            } footer: {
-                Text("Drag a story, one of its photos or its pull quote onto a page. Tight and loose are how far each story is set from the house style; room is what it could still give up.")
-                    .foregroundStyle(.secondary)
             }
             }
             if !store.issue.extras.isEmpty, !store.isEditingTemplate {
@@ -855,8 +890,6 @@ struct LayoutInspector: View {
                     }
                 } header: {
                     Label("Ads & Graphics", systemImage: "rectangle.on.rectangle.angled")
-                } footer: {
-                    Text("Drag one onto a page; the stories there tighten to make room. Image and PDF files dropped here, or straight onto a page, come in too.").foregroundStyle(.secondary)
                 }
             }
             ComponentsSection(pageCount: pages.count)
@@ -875,6 +908,8 @@ struct LayoutInspector: View {
                 .contentShape(Rectangle())
                 .overlay(RowDragSource(item: .story(a.id), title: a.plainHeadline) { store.jump(to: a.id, blocks: status?.blocks ?? []) })
                 .contextMenu {
+                    Button("Edit Story") { store.editStory(a.id) }
+                    Divider()
                     Menu(status?.pages.isEmpty == false ? "Continue on Page" : "Place on Page") {
                         ForEach(pages.indices, id: \.self) { p in
                             Button(p == 0 ? "Front Page" : "Page \(p + 1)") { store.addBlock(a.id, on: p) }
@@ -944,6 +979,7 @@ struct LayoutInspector: View {
                         .controlSize(.small)
                     }
                     HStack {
+                        Button("Edit Story") { store.editStory(b.article) }
                         Menu("Continue on Page") {
                             ForEach(pages.indices, id: \.self) { p in
                                 Button(p == 0 ? "Front Page" : "Page \(p + 1)") { store.addBlock(b.article, on: p) }
@@ -1130,18 +1166,58 @@ struct ArtChips: View {
 
     var body: some View {
         let art = store.artPlacements()
-        HStack(alignment: .top, spacing: 8) {
-            ForEach(Array(article.photos.enumerated()), id: \.element.id) { i, p in
-                ArtChip(item: .photo(article.id, p.id), image: store.composer.image(p.path), kind: i == 0 ? "lead" : "photo",
-                        title: p.caption.trimmed.isEmpty ? (i == 0 ? "Lead photo" : "Photo \(i + 1)") : p.caption.trimmed,
-                        placed: art.photos[p.id], pageCount: pageCount)
+        let count = article.photos.count + (article.pullQuote.trimmed.isEmpty ? 0 : 1)
+        let open = store.expandedArt.contains(article.id)
+        HStack(alignment: .top, spacing: 4) {
+            if open {
+                // every one of them, in rows down the inspector
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 50), spacing: 8, alignment: .top)], alignment: .leading, spacing: 8) {
+                    chips(art)
+                }
+                .padding(.top, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                // one row; more than fit scroll off to the right
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 8) { chips(art) }
+                        .padding(.top, 5).padding(.trailing, 6).padding(.bottom, 2)
+                }
+                .scrollIndicators(.never)
+                .mask(LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: count > 3 ? 0.9 : 1), .init(color: count > 3 ? .clear : .black, location: 1)],
+                                     startPoint: .leading, endPoint: .trailing))
             }
-            if !article.pullQuote.trimmed.isEmpty {
-                ArtChip(item: .quote(article.id), image: nil, kind: "quote", title: article.pullQuote.trimmed,
-                        placed: art.quotes[article.id], pageCount: pageCount)
+            if count > 3 {
+                Button { withAnimation(.snappy) { store.toggleArt(article.id) } } label: {
+                    HStack(spacing: 2) {
+                        if !open { Text("\(count)").monospacedDigit() }
+                        Image(systemName: open ? "chevron.up" : "chevron.down")
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).frame(height: 36)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.primary.opacity(0.06)))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 5)
+                .help(open ? "Show one row" : "Show all \(count)")
+                .accessibilityLabel(open ? "Show One Row of Pictures" : "Show All \(count) Pictures")
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, 2)
+    }
+
+    @ViewBuilder private func chips(_ art: (photos: [Photo.ID: (page: Int, id: Inset.ID)], quotes: [Article.ID: (page: Int, id: Inset.ID)])) -> some View {
+        ForEach(Array(article.photos.enumerated()), id: \.element.id) { i, p in
+            ArtChip(item: .photo(article.id, p.id), image: store.composer.image(p.path), kind: i == 0 ? "lead" : "photo",
+                    title: p.caption.trimmed.isEmpty ? (i == 0 ? "Lead photo" : "Photo \(i + 1)") : p.caption.trimmed,
+                    placed: art.photos[p.id], pageCount: pageCount)
+        }
+        if !article.pullQuote.trimmed.isEmpty {
+            ArtChip(item: .quote(article.id), image: nil, kind: "quote", title: article.pullQuote.trimmed,
+                    placed: art.quotes[article.id], pageCount: pageCount)
+        }
     }
 }
 

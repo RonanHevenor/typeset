@@ -37,10 +37,6 @@ struct PriorityScreen: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Order of Importance")
                 .font(.system(size: 26, weight: .bold))
-            Text("Drag stories into priority order. The top two lead the front page, and the rest fill the inside pages in this order.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: 860, alignment: .leading)
         .padding(.horizontal, 28)

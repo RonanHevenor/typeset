@@ -6,8 +6,9 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        let stage: Stage = store.isEditingTemplate ? .pages : store.issue.stage
         Group {
-            switch store.isEditingTemplate ? .pages : store.issue.stage {
+            switch stage {
             case .stories: StoriesView()
             case .priority: PriorityScreen()
             case .pages: PagesScreen()
@@ -115,6 +116,47 @@ struct RefreshStoriesButton: View {
     }
 }
 
+/// The window's two panes: a sidebar the app keeps itself and whatever is beside it. The sidebar is as wide as it
+/// was last dragged on this step (each step has its own width), and Reset Layout puts it back. It's shown or hidden
+/// by the window's own button, so it can't be dragged shut and lost.
+struct SidebarSplit<Sidebar: View, Detail: View>: View {
+    @Environment(IssueStore.self) private var store
+    let name: String
+    let ideal: CGFloat
+    let range: ClosedRange<CGFloat>
+    @ViewBuilder var sidebar: Sidebar
+    @ViewBuilder var detail: Detail
+    @State private var dragFrom: CGFloat?
+
+    var body: some View {
+        let width = (store.sidebarWidths[name] ?? ideal).clamped(range.lowerBound, range.upperBound)
+        HStack(spacing: 0) {
+            if store.showSidebar {
+                sidebar
+                    .frame(width: width)
+                    .background(.regularMaterial)
+                    .transition(.move(edge: .leading))
+                Divider()
+                    .overlay {
+                        // the edge to drag: wider than the hairline it sits on
+                        Color.clear.frame(width: 9).contentShape(Rectangle())
+                            .onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
+                            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                .onChanged { g in
+                                    let from = dragFrom ?? width
+                                    dragFrom = from
+                                    store.sidebarWidths[name] = (from + g.translation.width).clamped(range.lowerBound, range.upperBound)
+                                }
+                                .onEnded { _ in dragFrom = nil })
+                    }
+                    .zIndex(1)
+            }
+            detail.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .clipped()
+    }
+}
+
 /// Shows or hides the sidebar. The window's own button, so it's there whether the sidebar is or not.
 struct SidebarToggle: View {
     @Environment(IssueStore.self) private var store
@@ -154,21 +196,28 @@ struct PagesToolbar: ToolbarContent {
             .help("Show margins, columns and overset text")
             Menu {
                 Button { store.generate() } label: { Label("Shuffle Paper", systemImage: "dice") }
+                Button { if let p = store.focusedPage { store.shufflePage(p) } } label: { Label("Shuffle This Page", systemImage: "die.face.3") }
+                    .disabled(store.focusedPage.map { $0 == 0 || store.isLocked($0) } ?? true)
                 Button { store.addPage() } label: { Label("Add Page", systemImage: "plus.rectangle.portrait") }
                 Divider()
+                Button { if let p = store.focusedPage { store.setLocked(!store.isLocked(p), page: p) } } label: {
+                    Label(store.focusedPage.map(store.isLocked) == true ? "Unlock This Page" : "Lock This Page", systemImage: "lock")
+                }
+                .disabled(store.focusedPage == nil)
                 Button { store.setAllLocked(true) } label: { Label("Lock All Pages", systemImage: "lock") }
                 Button { store.setAllLocked(false) } label: { Label("Unlock All Pages", systemImage: "lock.open") }
                     .disabled(!(store.issue.layout?.hasLockedPages ?? false))
                 Divider()
                 Button(role: .destructive) { store.clearPages() } label: { Label("Clear All Pages", systemImage: "trash") }
             } label: {
-                Label("Layout", systemImage: "dice")
+                Label("Layout", systemImage: "dice").labelStyle(.titleAndIcon)
             }
-            .help("Shuffle the paper, add a page, or clear every page to start from scratch")
+            .fixedSize()
+            .help("Shuffle, lock, add or clear pages")
             Button { store.showInspector.toggle() } label: {
                 Label("Inspector", systemImage: "sidebar.trailing")
             }
-            .help("Show where every story stands (⌥⌘I)")
+            .help(store.showInspector ? "Hide the inspector (⌥⌘I)" : "Show the inspector (⌥⌘I)")
         }
         ToolbarItem(placement: .primaryAction) {
             Button { store.exportPDF() } label: {
@@ -193,10 +242,8 @@ struct StoriesView: View {
 
     var body: some View {
         @Bindable var store = store
-        NavigationSplitView(columnVisibility: $store.sidebarVisibility) {
+        SidebarSplit(name: "stories", ideal: 300, range: 240...420) {
             SidebarView()
-                .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 380)
-                .toolbar(removing: .sidebarToggle)              // the window has its own, always in the same place
         } detail: {
             if let i = store.selectedIndex {
                 ArticleEditor(article: $store.issue.articles[i])
@@ -208,7 +255,6 @@ struct StoriesView: View {
                 EmptyEditorView()
             }
         }
-        .searchable(text: $store.search, placement: .sidebar, prompt: "Search stories")
         .id(store.layoutResets)
     }
 }
@@ -230,6 +276,10 @@ struct SidebarView: View {
                             ArticleRow(article: a, pages: store.issue.paperNotGenerated ? nil : (status[a.id]?.pages ?? []))
                                 .tag(a.id)
                                 .contextMenu {
+                                    if status[a.id]?.pages.isEmpty == false {
+                                        Button("Show on Page") { store.showOnPage(a.id) }
+                                        Divider()
+                                    }
                                     Menu("Move to") {
                                         ForEach(Desk.allCases) { d in
                                             Button(d.rawValue) { move(a.id, to: d) }
@@ -266,7 +316,24 @@ struct SidebarView: View {
             for u in files { store.addExtra(u.pathExtension.lowercased() == "pdf" ? .ad : .image, file: u) }
             return !files.isEmpty
         }
-                .safeAreaInset(edge: .top, spacing: 0) { IssueMasthead() }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                IssueMasthead()
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search stories", text: $store.search).textFieldStyle(.plain)
+                    if !store.search.isEmpty {
+                        Button { store.search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                            .accessibilityLabel("Clear Search")
+                    }
+                }
+                .font(.callout)
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.07)))
+                .padding(.horizontal, 12).padding(.bottom, 8)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack {
                 Text("\(store.issue.articles.count) stories")
@@ -293,12 +360,16 @@ struct IssueMasthead: View {
 
     var body: some View {
         Button { editing = true } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 Wordmark(size: 28)
-                Text(subtitle)
+                Text(dateLine)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary.opacity(0.8))
+                Text("Vol. \(store.issue.volume) · Ed. \(store.issue.edition)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -310,9 +381,9 @@ struct IssueMasthead: View {
         .help("Issue details")
     }
 
-    private var subtitle: String {
+    private var dateLine: String {
         let f = DateFormatter(); f.dateFormat = "EEEE, MMMM d"
-        return "\(f.string(from: store.issue.date)) · Vol. \(store.issue.volume) Ed. \(store.issue.edition)"
+        return f.string(from: store.issue.date)
     }
 }
 
@@ -373,13 +444,17 @@ struct EmptyEditorView: View {
     @Environment(IssueStore.self) private var store
     var body: some View {
         ContentUnavailableView {
-            Label("No Story Selected", systemImage: "newspaper")
-        } description: {
-            Text("Paste a whole story with ⇧⌘V — the headline, byline and body are picked out for you.")
+            Label(store.issue.articles.isEmpty ? "No Stories Yet" : "No Story Selected", systemImage: "newspaper")
         } actions: {
             Button("Paste Article") { store.pasteArticle() }
                 .buttonStyle(RainbowProminentStyle())
-            Button("New Article") { store.newArticle() }
+            HStack {
+                Button("New Article") { store.newArticle() }
+                if PolyWeb.enabled {
+                    Button("Add from a Poly Link…") { store.addFromLinkPrompt() }
+                        .disabled(store.webWork != nil)
+                }
+            }
         }
     }
 }

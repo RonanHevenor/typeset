@@ -128,8 +128,6 @@ struct ComponentSelectionControls: View {
                             }
                         }
                     }
-                    Text("Drop a story, photo or ad on a frame to fill it. ⌥-drag a filled frame off the component to clear it; ⌘-drag a picture to slide its crop.")
-                        .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
                     let versions = store.versions(for: p)
@@ -167,9 +165,6 @@ struct ComponentsSection: View {
             ForEach(catalog) { c in ComponentRow(component: c, pageCount: pageCount) }
         } header: {
             Label("Components", systemImage: "square.on.square.dashed")
-        } footer: {
-            Text("Drag one onto a page to place it, at the version picked here. Drop stories, photos and ads on its frames to fill them. Right-click one to edit it.")
-                .foregroundStyle(.secondary)
         }
     }
 }

@@ -10,14 +10,14 @@ struct ArticleEditor: View {
             VStack(alignment: .leading, spacing: 0) {
                 DeskChip(desk: $article.desk)
 
-                MarkupField(markup: $article.kicker, placeholder: "KICKER — A LABEL OVER THE HEADLINE, E.G. WOMEN’S HOCKEY (OPTIONAL)",
+                MarkupField(markup: $article.kicker, placeholder: "KICKER",
                             font: .systemFont(ofSize: 11, weight: .bold), color: .secondaryLabelColor)
                     .padding(.top, 18)
 
                 HeadlineEditor(markup: $article.headline, placeholder: "Headline")
                     .padding(.top, 6)
 
-                MarkupField(markup: $article.teaser, placeholder: "Front-page teaser — a shorter headline for the top of page 1 (optional)",
+                MarkupField(markup: $article.teaser, placeholder: "Front-page teaser",
                             font: HouseStyle.font("MinionPro-It", 14), color: .secondaryLabelColor)
                     .padding(.top, 8)
 
@@ -177,13 +177,8 @@ struct PhotosSection: View {
             VStack(spacing: 8) {
                 Image(systemName: big ? "photo.on.rectangle.angled" : "plus")
                     .font(.system(size: big ? 30 : 22, weight: .light))
-                Text(big ? "Drop photos or illustrations" : "Add photos")
+                Text("Add Photos")
                     .font(.system(size: 13, weight: .medium))
-                if big {
-                    Text("or click to choose — several at once is fine")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                }
             }
             .foregroundStyle(targeted ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(.secondary))
             .frame(maxWidth: .infinity)
