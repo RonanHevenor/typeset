@@ -418,7 +418,9 @@ enum PolyWeb {
             }
         }
 
-        if d.authors.isEmpty, d.staffAuthors.contains(where: { known[$0] == nil }) { s.leftOut.append("the byline") }
+        if d.authors.isEmpty, !d.staffAuthors.isEmpty {       // the page wasn't read: names from staff pages, if those answered
+            s.leftOut.append(d.staffAuthors.contains(where: { known[$0] == nil }) ? "the byline" : "the titles under the byline")
+        }
         if uncredited > 0 { s.leftOut.append(uncredited == 1 ? "the credit for 1 photo" : "the credit for \(uncredited) photos") }
         if d.graphs > 0 { s.leftOut.append(d.graphs == 1 ? "1 graph" : "\(d.graphs) graphs") }
         for f in d.files { s.leftOut.append("a file that isn't a picture (\(f))") }
