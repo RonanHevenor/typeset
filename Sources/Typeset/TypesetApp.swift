@@ -9,6 +9,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.appearance = NSAppearance(named: .darkAqua)
     }
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Splash.shared.begin()
+    }
+
     var open: ((URL) -> Void)? { didSet { if let open { pending.forEach(open); pending = [] } } }
     private var pending: [URL] = []
     func application(_ application: NSApplication, open urls: [URL]) {

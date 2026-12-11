@@ -54,6 +54,8 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
     side, Sync & Priority beside it), Edit (`.stories`), Compose (`.pages`). The raw values are what issue files
     hold; `Stage.allCases` is the order shown. `StepSlide.swift` slides between them with pictures of the two
     steps, not the live views.
+  - `Splash.swift`: the opening on every launch after the first, in the app's own window (the logo, the date,
+    then the app); `TYPESET_NO_SPLASH=1` skips it for a test run.
   - `IssueManager.swift`: the `.typeset` files in Downloads and Documents, versions of one issue (same volume and
     edition) together, the latest first; choosing one opens it. An issue with a file is autosaved to that file
     (`autosaveFile`, IssueStore+Files.swift). `TYPESET_ISSUE_DIRS` points a test run at other folders.

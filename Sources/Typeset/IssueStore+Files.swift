@@ -436,14 +436,18 @@ struct MissingPictures: LocalizedError {
 struct DocumentWindowState: NSViewRepresentable {
     var url: URL?
     var edited: Bool
+    /// No title or file icon in the title bar (while the opening is on).
+    var bare = false
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
-        let url = url, edited = edited
+        let url = bare ? nil : url, edited = edited, bare = bare
         DispatchQueue.main.async {
             guard let w = view.window else { return }
             // the window is black to its edges, the toolbar included
             if w.backgroundColor != .black { w.backgroundColor = .black; w.titlebarAppearsTransparent = true }
             if w.representedURL != url { w.representedURL = url }
+            let title: NSWindow.TitleVisibility = bare ? .hidden : .visible
+            if w.titleVisibility != title { w.titleVisibility = title }
             if w.isDocumentEdited != edited { w.isDocumentEdited = edited }
         }
     }

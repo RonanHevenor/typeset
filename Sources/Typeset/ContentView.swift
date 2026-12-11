@@ -18,8 +18,10 @@ struct ContentView: View {
         }
         .overlay { StepSlideHost().allowsHitTesting(false) }
         .clipped()
+        .overlay { if Splash.shared.showing { SplashView(splash: Splash.shared) } }
+        .toolbar(Splash.shared.showing ? .hidden : .visible, for: .windowToolbar)
         .navigationTitle(store.documentTitle)
-        .background(DocumentWindowState(url: store.fileURL, edited: store.isEdited))
+        .background(DocumentWindowState(url: store.fileURL, edited: store.isEdited, bare: Splash.shared.showing))
         .navigationSubtitle((store.isEdited ? "Edited · " : "") + subtitle)
         .toolbar { toolbar }
         .alert("Couldn't open the saved issue", isPresented: Binding(get: { store.loadProblem != nil }, set: { if !$0 { store.loadProblem = nil } })) {
@@ -28,6 +30,9 @@ struct ContentView: View {
             Text(store.loadProblem ?? "")
         }
         .onAppear {
+            // once, as the app opens: a window opened later (after setup, say) is just a window
+            guard !Setup.shared.launchHandled else { return }
+            Setup.shared.launchHandled = true
             guard Setup.shared.shouldOpenOnLaunch else { return }
             openWindow(id: "setup")
             DispatchQueue.main.async {

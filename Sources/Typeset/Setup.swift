@@ -235,6 +235,7 @@ final class Setup {
 
     static let seenKey = "SetupSeen"
     /// Open setup on launch: the first time, when fonts are missing or the paper isn't set up. Never in a test run.
+    @ObservationIgnored var launchHandled = false
     var shouldOpenOnLaunch: Bool {
         let env = ProcessInfo.processInfo.environment
         if env["TYPESET_SETUP"] == "1" { return true }          // to look at it from a test run
