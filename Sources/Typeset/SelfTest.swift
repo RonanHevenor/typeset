@@ -371,6 +371,7 @@ enum SelfTest {
             }
         }
 
+        webChecks(data: data) { check($0, $1, $2) }                       // SelfTest+web.swift (reading a story from the website)
         files(check, data: data)
         components(check, store: store, data: data)                       // SelfTest+components.swift
         // 14. canvas interaction (phase 2): the hit test and the pointer state machine, in SelfTest+canvas.swift

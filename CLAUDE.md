@@ -27,6 +27,10 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
   fixes" / the front-page Header fail on `main` already, and the "Make Component on each page" check varies from
   run to run. Compare against a run of the code before your change, not against zero failures.
 - Headless modes (`--render`, `--make-components`, `--fetch`, `--snapshot`) are documented in `README.md` › Headless.
+  `--fetch <poly.rpi.edu link or headline> [--json] [--photos <folder>]` prints what Add from Link reads for one
+  story (`PolyWebHeadless.swift`): with `--json` every field and the whole body, with `--photos` the pictures are
+  downloaded the way the app downloads them and each is reported. It needs the paper's website setting
+  (`Resources/Private/paper.json`) and the network.
 - CI (`.github/workflows/build.yml`) builds the public app on every push to `main` and on pull requests, checks that
   it launches headless, and uploads a DMG. It can't run the self-tests (no seed).
 
@@ -40,7 +44,8 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
   - `Store*.swift`: the issue being edited (`IssueStore`). `Components.swift` / `BuiltInComponents.swift`: the
     component system and the shipped Header and Folio.
   - `IDMLExport.swift`: InDesign export. `PolyWeb.swift`: reading stories from poly.rpi.edu, offered when setup's
-    website is that site or no website has been set yet.
+    website is that site or no website has been set yet (`SelfTest+web.swift` checks it offline against a
+    made-up article and page).
   - `AdSizes.swift`: the sizes ads are sold in (parts of the page) and reading an ad file's own size.
   - Locked pages (`PageLayout.locked`): `LayoutGenerator.run(keeping:)` keeps them, every block of their stories
     (`IssueLayout.pinnedStories`) and placed ads, and plans the rest around them; `IssueStore.edit` refuses any
