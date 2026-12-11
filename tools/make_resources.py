@@ -100,7 +100,7 @@ def staff():
 
 def icon():
     """Three orbs, for Typeset 3: a black tile with the Mac icon's corners with a
-    thick border round it and three orbs inside, up the diagonal from large to small. Border and orbs are one left-to-right
+    thick border round it and three orbs inside, large, middling and small, at the corners of a lopsided triangle. Border and orbs are one left-to-right
     rainbow. (ICON_MARK=bars draws Typeset 2's Roman numeral II instead, its stems running from the border at the top to
     the border at the bottom.)
     ICON_BORDER and ICON_STEM are their widths and ICON_GAP the space between the stems, as fractions of the tile.
@@ -167,9 +167,10 @@ def icon():
         d.rounded_rectangle(**squircle(box), fill=255)
         d.rounded_rectangle(**squircle((box[0] + line, box[1] + line, box[2] - line, box[3] - line), inset=line), fill=0)
         cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-        if os.environ.get("ICON_MARK", "orbs") == "orbs":          # three orbs on the diagonal, for the 3
-            # three orbs up the diagonal, each smaller than the last: (size, across, down) as fractions of the tile
-            for size, ox, oy in ((0.32, -0.15, 0.15), (0.22, 0.07, -0.07), (0.14, 0.23, -0.23)):
+        if os.environ.get("ICON_MARK", "orbs") == "orbs":          # three orbs in a triangle, for the 3
+            # three orbs at the corners of a lopsided triangle, each smaller than the last: the large one low on the
+            # left, the middle one high, the small one out to the right. (size, across, down) as fractions of the tile
+            for size, ox, oy in ((0.33, -0.14, 0.11), (0.2, 0.07, -0.21), (0.12, 0.25, 0.07)):
                 r, x, y = size * t / 2, cx + ox * t, cy + oy * t
                 d.ellipse((x - r, y - r, x + r, y + r), fill=255)
         else:                                                      # ICON_MARK=bars: a II, its stems meeting the border
