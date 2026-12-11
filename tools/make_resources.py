@@ -99,14 +99,11 @@ def staff():
     json.dump(people, open(os.path.join(RES, "staff.json"), "w"), indent=1)
 
 def icon():
-    """Three orbs, for Typeset 3: a black tile with the Mac icon's corners with a
-    thick border round it and three orbs inside, large, middling and small, at the corners of a lopsided triangle. Border and orbs are one left-to-right
-    rainbow. (ICON_MARK=bars draws Typeset 2's Roman numeral II instead, its stems running from the border at the top to
-    the border at the bottom.)
-    ICON_BORDER and ICON_STEM are their widths and ICON_GAP the space between the stems, as fractions of the tile.
-    (Earlier icons: a figure, ICON_STYLE=text ICON_TEXT=2; a free-standing II with its own bars, ICON_STYLE=text
-    ICON_TEXT=II ICON_BARS=0.3 ICON_HEIGHT=0.70; "Ts" and "T2", ICON_STYLE=text ICON_TEXT=T2 ICON_KERN=-0.03
-    ICON_HEIGHT=0.461.)"""
+    """The app's icon: a black tile with the Mac icon's corners and a Greek capital delta on it, an open triangle
+    70% of the tile tall, a left-to-right rainbow. ICON_COLOR=white draws it white, ICON_COLOR=primary gives each
+    side a primary colour. (Earlier icons: ICON_STYLE=frame, a rainbow border round three orbs, or with
+    ICON_MARK=bars round a Roman numeral II; ICON_STYLE=text with ICON_TEXT=2, or ICON_TEXT=II ICON_BARS=0.3
+    ICON_HEIGHT=0.70, or ICON_TEXT=T2 ICON_KERN=-0.03 ICON_HEIGHT=0.461.)"""
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
     S = 1024
     TILE = (100, 100, 924, 924)                       # macOS icon grid: 824 of 1024
@@ -117,6 +114,7 @@ def icon():
     HEIGHT = float(os.environ.get("ICON_HEIGHT", "0.66"))  # cap height, as a fraction of the tile
     BARS = float(os.environ.get("ICON_BARS", "0"))     # a Roman numeral's bars: how far past the strokes, in stems
     RAINBOW = [(255, 59, 48), (255, 149, 0), (255, 204, 0), (52, 199, 89), (10, 132, 255), (175, 82, 222)]
+    if os.environ.get("ICON_COLOR") == "white": RAINBOW = [(255, 255, 255)] * 2
 
     def font(size):
         f = ImageFont.truetype(FACE[0], size, index=FACE[1])
@@ -178,8 +176,35 @@ def icon():
             d.rectangle((cx + gap / 2, box[1] + line / 2, cx + gap / 2 + stem, box[3] - line / 2), fill=255)
         return m, (box[0], box[2])
 
+    def delta(scale):
+        """The icon: a Greek capital delta alone on the tile, an open triangle of one line weight. ICON_DELTA is its height and ICON_DELTA_WEIGHT its line, as fractions of the tile."""
+        import math
+        n = int(S * scale)
+        box = [v * scale for v in TILE]
+        t = T * scale
+        h = float(os.environ.get("ICON_DELTA", "0.7")) * t
+        w = h * 2 / math.sqrt(3) * float(os.environ.get("ICON_DELTA_WIDTH", "1.0"))
+        line = float(os.environ.get("ICON_DELTA_WEIGHT", "0.108")) * t
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2 - 0.02 * t      # a triangle sits a touch high to look centred
+        apex, left, right = (cx, cy - h / 2), (cx - w / 2, cy + h / 2), (cx + w / 2, cy + h / 2)
+        # the counter: the same triangle, every side moved in by the line weight
+        slope = math.hypot(h, w / 2) / (w / 2)               # how far down the apex moves per unit the sides move in
+        ia = (cx, apex[1] + line * slope)
+        ib = left[1] - line
+        half = max(0, (ib - ia[1]) * (w / 2) / h)
+        il, ir = (cx - half, ib), (cx + half, ib)
+        m = Image.new("L", (n, n), 0)
+        d = ImageDraw.Draw(m)
+        d.polygon([apex, left, right], fill=255)
+        if half > 0: d.polygon([ia, il, ir], fill=0)
+        # each side on its own, mitred at the corners: left, foot, right
+        delta.sides = [[apex, left, il, ia], [left, right, ir, il], [right, apex, ia, ir]]
+        return m, (left[0], right[0])
+
     def letters(scale):
-        if os.environ.get("ICON_STYLE", "frame") == "frame":
+        if os.environ.get("ICON_STYLE", "delta") == "delta":
+            return delta(scale)
+        if os.environ.get("ICON_STYLE", "delta") == "frame":
             return framed(scale)
         """The two characters as a mask at `scale` (render size / 1024), with the tile's cap height and baseline."""
         n = S * scale
@@ -232,7 +257,15 @@ def icon():
             i = min(stops - 1, int(t)); f = t - i
             c = tuple(int(RAINBOW[i][j] + (RAINBOW[i + 1][j] - RAINBOW[i][j]) * f) for j in range(3))
             gd.line([(x, 0), (x, n)], fill=c + (255,))
-        im.paste(grad, (0, 0), mask)
+        if os.environ.get("ICON_STYLE", "delta") == "delta" and os.environ.get("ICON_COLOR") == "primary":
+            # each side of the delta a primary: The Polytechnic's red, and the yellow and blue that go with it
+            sides = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+            sd = ImageDraw.Draw(sides)
+            for pts, c in zip(delta.sides, [(0xD6, 0x00, 0x1C), (0xFF, 0xC7, 0x2C), (0x00, 0x57, 0xB8)]):
+                sd.polygon(pts, fill=c + (255,))
+            im.alpha_composite(sides)
+        else:
+            im.paste(grad, (0, 0), mask)
         return im.resize((size, size), Image.LANCZOS)
 
     tmp = tempfile.mkdtemp()
