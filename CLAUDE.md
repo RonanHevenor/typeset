@@ -39,8 +39,14 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
   - `Composer*.swift`: setting type and drawing pages. `Generator.swift` makes a paper from ranked stories.
   - `Store*.swift`: the issue being edited (`IssueStore`). `Components.swift` / `BuiltInComponents.swift`: the
     component system and the shipped Header and Folio.
-  - `IDMLExport.swift`: InDesign export. `PolyWeb.swift`: reading stories from poly.rpi.edu, only when setup's
-    website is that site.
+  - `IDMLExport.swift`: InDesign export. `PolyWeb.swift`: reading stories from poly.rpi.edu, offered when setup's
+    website is that site or no website has been set yet.
+  - `AdSizes.swift`: the sizes ads are sold in (parts of the page) and reading an ad file's own size.
+  - Locked pages (`PageLayout.locked`): `LayoutGenerator.run(keeping:)` keeps them, every block of their stories
+    (`IssueLayout.pinnedStories`) and placed ads, and plans the rest around them; `IssueStore.edit` refuses any
+    change that reaches a locked page. `SelfTest+lock.swift` checks both.
+  - `SidebarSplit` (ContentView.swift): the window's sidebar. It is the app's own, not `NavigationSplitView`,
+    whose one remembered width for every step is how the sidebar used to get lost. Don't put it back.
   - `SelfTest*.swift`: the `--selftest` checks.
 - `Resources/`: what ships. `Components/` (Header and Folio, written by `--make-components` with no nameplate or
   website, which `BuiltInComponents.withPaper` fills in from setup), `IDML/` (InDesign package parts), the icon.
@@ -63,5 +69,7 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
 - New faces the house style uses go in `FontCheck.faces` (and `README.md`'s font table), so setup reports them.
 - If you change `HouseStyle.Front` or `HouseStyle.Folio`, run `tools/make_components.sh` (after `./build.sh
   --no-open`) and commit the regenerated `Resources/Components`.
+- No explanatory captions, hints or footnotes in the interface: titles and labels only. A tooltip names the
+  control; it doesn't teach.
 - Commit messages are one plain sentence saying what changed, as the user sees it (see `git log`).
 - License: GPL-3.0-only (`LICENSE`). Don't add dependencies under incompatible licenses.

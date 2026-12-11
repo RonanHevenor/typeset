@@ -99,7 +99,7 @@ def staff():
     json.dump(people, open(os.path.join(RES, "staff.json"), "w"), indent=1)
 
 def icon():
-    """II, for Typeset 2: a black rounded square (corner radius 18% of the tile, as Adobe's app tiles have) with a
+    """II, for Typeset 2: a black tile with the Mac icon's corners with a
     thick border round it and a Roman numeral II inside, its two stems running from the border at the top to the
     border at the bottom, so the border is the numeral's bars. Border and stems are one left-to-right rainbow.
     ICON_BORDER and ICON_STEM are their widths and ICON_GAP the space between the stems, as fractions of the tile.
@@ -145,22 +145,29 @@ def icon():
         d.rectangle((x0 + width - over - stem, top, x0 + width - over, top + h), fill=255)
         return m, (x0, x0 + width)
 
+    MAC_RADIUS = 0.2237                               # the Mac icon shape's corner radius, as a fraction of the tile
+
+    def squircle(box, inset=0.0):
+        """The Mac icon shape for `box`, as the arguments of a rounded rectangle; `inset` for a shape inside it
+        whose corners stay concentric with the tile's."""
+        return dict(xy=tuple(box), radius=max(1.0, MAC_RADIUS * (box[2] - box[0] + 2 * inset) - inset))
+
     def framed(scale):
-        """The border and the two stems as a mask at `scale`."""
+        """The border and the two stems as a mask at `scale`: one line weight throughout, the stems meeting the
+        border top and bottom."""
         n = int(S * scale)
         box = [v * scale for v in TILE]
         t = T * scale
-        border = float(os.environ.get("ICON_BORDER", "0.08")) * t
-        stem = float(os.environ.get("ICON_STEM_WIDTH", "0.16")) * t
+        line = float(os.environ.get("ICON_BORDER", "0.095")) * t
+        stem = float(os.environ.get("ICON_STEM_WIDTH", "0.095")) * t
         gap = float(os.environ.get("ICON_GAP", "0.12")) * t
-        r = 0.1793 * t
         m = Image.new("L", (n, n), 0)
         d = ImageDraw.Draw(m)
-        d.rounded_rectangle(box, radius=r, fill=255)
-        d.rounded_rectangle((box[0] + border, box[1] + border, box[2] - border, box[3] - border), radius=max(1, r - border), fill=0)
+        d.rounded_rectangle(**squircle(box), fill=255)
+        d.rounded_rectangle(**squircle((box[0] + line, box[1] + line, box[2] - line, box[3] - line), inset=line), fill=0)
         cx = (box[0] + box[2]) / 2
-        d.rectangle((cx - gap / 2 - stem, box[1] + border / 2, cx - gap / 2, box[3] - border / 2), fill=255)
-        d.rectangle((cx + gap / 2, box[1] + border / 2, cx + gap / 2 + stem, box[3] - border / 2), fill=255)
+        d.rectangle((cx - gap / 2 - stem, box[1] + line / 2, cx - gap / 2, box[3] - line / 2), fill=255)
+        d.rectangle((cx + gap / 2, box[1] + line / 2, cx + gap / 2 + stem, box[3] - line / 2), fill=255)
         return m, (box[0], box[2])
 
     def letters(scale):
@@ -205,9 +212,9 @@ def icon():
         box = tuple(v * scale for v in TILE)
         r = 0.1793 * T * scale
         sh = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-        ImageDraw.Draw(sh).rounded_rectangle((box[0], box[1] + 12 * scale, box[2], box[3] + 12 * scale), radius=r, fill=(0, 0, 0, 110))
+        ImageDraw.Draw(sh).rounded_rectangle(**squircle((box[0], box[1] + 12 * scale, box[2], box[3] + 12 * scale)), fill=(0, 0, 0, 110))
         im.alpha_composite(sh.filter(ImageFilter.GaussianBlur(18 * scale)))
-        ImageDraw.Draw(im).rounded_rectangle(box, radius=r, fill=(0, 0, 0, 255))
+        ImageDraw.Draw(im).rounded_rectangle(**squircle(box), fill=(0, 0, 0, 255))   # the Mac icon shape
         mask, (lx, rx) = letters(scale)
         grad = Image.new("RGBA", (n, n))
         gd = ImageDraw.Draw(grad)
