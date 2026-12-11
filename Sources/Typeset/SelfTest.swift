@@ -206,7 +206,7 @@ enum SelfTest {
             let a = SmartPaste.article(from: paras, staff: store.staff, desk: .news)
             check("a labelled submission is read field by field",
                   a?.headline == "Rensselaer loses both games to Maine in back-to-back matches"
-                    && a?.author == "Marcus Delgado and Ava Brook" && a?.authorTitle == "Senior Reporters"
+                    && a?.author == "Marcus Delgado and Ava Brook" && a?.authorTitle == "Staff Reporters"
                     && a?.desk == .sports && a?.body.count == 5 && a?.body.first?.hasPrefix("Rensselaer started") == true
                     && a?.body.contains { $0.contains("Summary") || $0.contains("Kicker") } == false,
                   a.map { "\($0.desk.rawValue) | \($0.author) | \($0.authorTitle) | \($0.body.count) paras" } ?? "nil")
@@ -216,7 +216,7 @@ enum SelfTest {
                   op.map { "\($0.desk.rawValue) | \($0.authorTitle)" } ?? "nil")
             let solo = SmartPaste.article(from: ["Title: Union budget passes", "By: Ava Brook", "Body: The Senate voted."],
                                           staff: store.staff, desk: .news)
-            check("a news submission defaults to Senior Reporter", solo?.authorTitle == "Senior Reporter" && solo?.desk == .news)
+            check("a news submission defaults to Staff Reporter", solo?.authorTitle == "Staff Reporter" && solo?.desk == .news)
         }
 
         // 12. (GALLEY_WEB=1, needs the network) a story read from poly.rpi.edu, its photos downloaded once and reused

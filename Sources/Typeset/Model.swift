@@ -194,5 +194,15 @@ extension Issue: Equatable {}
 struct StaffMember: Codable, Hashable, Identifiable {
     var name: String
     var role: String
+    /// Bylined "Senior Reporter" outside Opinion; otherwise "Staff Reporter".
+    var senior = false
     var id: String { name + "|" + role }
+
+    init(name: String, role: String, senior: Bool = false) { self.name = name; self.role = role; self.senior = senior }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        senior = try c.decodeIfPresent(Bool.self, forKey: .senior) ?? false
+    }
 }

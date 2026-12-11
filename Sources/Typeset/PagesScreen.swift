@@ -11,6 +11,8 @@ struct PagesScreen: View {
     var body: some View {
         @Bindable var store = store
         let pages = store.displayPages
+        // the bar along the bottom runs the whole width of the window, under the thumbnails and the inspector
+        VStack(spacing: 0) {
         SidebarSplit(name: "pages", ideal: 168, range: 140...260) {
             PageNavigator(pages: pages)
         } detail: {
@@ -28,7 +30,9 @@ struct PagesScreen: View {
             Group {
                 if let ip = store.inPlace { InPlaceInspector(edit: ip) } else { LayoutInspector(pages: pages) }
             }
-            .inspectorColumnWidth(min: 240, ideal: 280, max: 360)
+            .inspectorColumnWidth(min: 240, ideal: 280, max: 1600)
+        }
+        if !pages.isEmpty { CanvasStatusBar(pages: pages) }
         }
         .id(store.layoutResets)
         .onDisappear { store.leaveInPlace() }               // another step, or another issue: the edits are kept
@@ -202,7 +206,6 @@ struct PageCanvas: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             if let ip = store.inPlace { InPlaceBar(edit: ip) } else if store.layoutIsStale { StaleBanner() }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { CanvasStatusBar(pages: pages) }
     }
 }
 

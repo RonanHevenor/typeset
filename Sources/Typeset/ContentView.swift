@@ -7,19 +7,17 @@ struct ContentView: View {
 
     var body: some View {
         let stage: Stage = store.isEditingTemplate ? .pages : store.issue.stage
-        // one step slides off as the next slides on, the way the tile in the switcher went
-        let forward = store.stepForward
-        let slide = AnyTransition.asymmetric(insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
-                                             removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity))
+        // one step slides off as the next slides on, the way the tile in the switcher goes: `StepSlide` does it
+        // with pictures of the two, so the steps themselves change at once
         ZStack {
             switch stage {
-            case .stories: StoriesView().transition(slide)
-            case .priority: PriorityScreen().transition(slide)
-            case .pages: PagesScreen().transition(slide)
+            case .stories: StoriesView()
+            case .priority: PriorityScreen()
+            case .pages: PagesScreen()
             }
         }
+        .overlay { StepSlideHost().allowsHitTesting(false) }
         .clipped()
-        .animation(.spring(response: 0.34, dampingFraction: 0.9), value: stage)
         .navigationTitle(store.documentTitle)
         .background(DocumentWindowState(url: store.fileURL, edited: store.isEdited))
         .navigationSubtitle((store.isEdited ? "Edited · " : "") + subtitle)
@@ -29,7 +27,13 @@ struct ContentView: View {
         } message: {
             Text(store.loadProblem ?? "")
         }
-        .onAppear { if Setup.shared.shouldOpenOnLaunch { openWindow(id: "setup") } }
+        .onAppear {
+            guard Setup.shared.shouldOpenOnLaunch else { return }
+            openWindow(id: "setup")
+            DispatchQueue.main.async {
+                NSApp.windows.filter { $0.identifier?.rawValue.hasPrefix("main") ?? false }.forEach { $0.close() }
+            }
+        }
     }
 
     private var subtitle: String {
@@ -120,7 +124,7 @@ struct SidebarSplit<Sidebar: View, Detail: View>: View {
                 sidebar
                     .frame(width: width)
                     .scrollContentBackground(.hidden)
-                    .background(Theme.raised)
+                    .background(Theme.ground)
                     .transition(.move(edge: .leading))
                 Divider()
                     .overlay {
@@ -151,7 +155,6 @@ struct SidebarToggle: View {
             Label(store.showSidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.leading")
         }
         .help(store.showSidebar ? "Hide the sidebar (⌃⌘S)" : "Show the sidebar (⌃⌘S)")
-        .disabled(store.issue.stage == .priority && !store.isEditingTemplate)
     }
 }
 
@@ -271,6 +274,26 @@ struct StoriesView: View {
             }
         }
         .id(store.layoutResets)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            // one bar the width of the window: the issue's counts at its ends, the open story's in the middle
+            ZStack {
+                HStack {
+                    Text("\(store.issue.articles.count) stories")
+                    Spacer()
+                    Text("\(store.totalWords.formatted()) words")
+                }
+                .padding(.horizontal, 16)
+                if let i = store.selectedIndex { StatsBar(article: store.issue.articles[i]) }
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .monospacedDigit()
+            .lineLimit(1)
+            .foregroundStyle(.secondary)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(Theme.raised)
+            .overlay(alignment: .top) { Hairline() }
+        }
     }
 }
 
@@ -365,20 +388,7 @@ struct SidebarView: View {
                 .padding(.horizontal, 12).padding(.bottom, 10)
                 Hairline()
             }
-            .background(Theme.raised)
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            HStack {
-                Text("\(store.issue.articles.count) stories")
-                Spacer()
-                Text("\(store.totalWords.formatted()) words")
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(Theme.raised)
-            .overlay(alignment: .top) { Hairline() }
+            .background(Theme.ground)
         }
     }
 
@@ -401,11 +411,15 @@ struct SidebarView: View {
 struct IssueMasthead: View {
     @Environment(IssueStore.self) private var store
     @State private var editing = false
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Button { editing = true } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Wordmark(size: 28)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(TapGesture().onEnded { openWindow(id: "setup") })
+                    .help("Typeset Settings")
                 Text(dateLine)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary.opacity(0.8))

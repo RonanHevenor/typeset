@@ -474,7 +474,7 @@ private final class IDMLWriter {
             // last line (it is mid-paragraph, as Typeset sets it) and the rest starts in the next frame, indented,
             // with "Continued from Page N.", so the frame break lands where Typeset's block break did
             var attrs = wordSpacing(paraFit)
-            if i == 0 { attrs["FirstLineIndent"] = "0" }          // a story's first paragraph is flush left
+            if i == 0 || Markup.isSubhead(att, range: r) { attrs["FirstLineIndent"] = "0" }          // a story's first paragraph and its subheads are flush left
             var runs: [Run] = []
             for (lo, hi) in zip(sorted, sorted.dropFirst()) where hi > lo {
                 if let lead = inserts[lo] {

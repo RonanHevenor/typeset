@@ -17,4 +17,8 @@ if CommandLine.arguments.contains("--fetch") {
 if CommandLine.arguments.contains("--render") || CommandLine.arguments.contains("--make-components") {
     exit(Headless.run(Array(CommandLine.arguments.dropFirst())))
 }
+// the system's selections (a chosen row, a focus ring) are grey in Typeset whatever accent the Mac is set to:
+// colour in the app means something, and a red accent read as a problem
+UserDefaults.standard.set(-1, forKey: "AppleAccentColor")
+UserDefaults.standard.set("0.847059 0.847059 0.862745 Graphite", forKey: "AppleHighlightColor")
 TypesetApp.main()

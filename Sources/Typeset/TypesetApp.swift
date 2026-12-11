@@ -25,17 +25,16 @@ struct TypesetApp: App {
     init() { FontLoader.registerBundledFonts() }
 
     var body: some Scene {
-        WindowGroup("Typeset") {
+        WindowGroup("Typeset", id: "main") {
             ContentView()
                 .environment(store)
                 .tint(Theme.brandSolid)
-                .frame(minWidth: 1000, minHeight: 680)
+                .frame(minWidth: 1120, minHeight: 680)
                 .onAppear { delegate.open = { [store] url in DispatchQueue.main.async { store.openFromFinder(url) } } }
         }
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1280, height: 860)
         .commands {
-            CommandGroup(after: .appSettings) { SetupCommand() }
             CommandGroup(replacing: .newItem) {
                 Button("New Issue") { store.newIssueCommand() }
                     .keyboardShortcut("n")
@@ -43,6 +42,8 @@ struct TypesetApp: App {
                     .keyboardShortcut("n", modifiers: [.command, .option])
                 Button("New Template") { store.newTemplateCommand() }
                 ComponentFileCommands(store: store)
+                Divider()
+                SetupCommand()
                 Divider()
                 Button("Open…") { store.openCommand() }
                     .keyboardShortcut("o")
@@ -76,6 +77,10 @@ struct TypesetApp: App {
                 Button("Export Issue as JSON…") { store.exportIssue() }
             }
             TextFormattingCommands()
+            CommandGroup(after: .textFormatting) {
+                Button("Subhead") { NSApp.sendAction(#selector(TypesetTextView.toggleSubhead(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("1", modifiers: [.command, .option])
+            }
             CommandMenu("Issue") {
                 Button(store.issue.stage == .priority ? "Edit Stories" : "Compose Paper") { store.advance() }
                     .keyboardShortcut(.return, modifiers: .command)
@@ -148,7 +153,7 @@ struct TypesetApp: App {
                 .background(BlackWindow())
         }
         .defaultSize(width: 640, height: 520)
-        Window("Set Up Typeset", id: "setup") {
+        Window("Typeset Settings", id: "setup") {
             SetupView()
                 .tint(Theme.brandSolid)
                 .background(BlackWindow())

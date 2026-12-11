@@ -4,11 +4,13 @@ import UniformTypeIdentifiers
 struct ArticleEditor: View {
     @Binding var article: Article
     @Environment(IssueStore.self) private var store
+    @State private var format = BodyFormat()
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 DeskChip(desk: $article.desk)
+                    .padding(.leading, -11)             // the first desk's lettering on the column's edge
 
                 MarkupField(markup: $article.kicker, placeholder: "KICKER",
                             font: .systemFont(ofSize: 11, weight: .bold), color: .secondaryLabelColor)
@@ -32,12 +34,14 @@ struct ArticleEditor: View {
                 .padding(.top, 8)
                 .help("The word the jump line uses when the story continues on another page; empty uses the headline's")
 
-                BylineField(author: $article.author, title: $article.authorTitle)
+                BylineField(author: $article.author, title: $article.authorTitle, desk: article.desk)
                     .padding(.top, 26)
 
-                Rule().padding(.top, 22).padding(.bottom, 26)
+                Rule().padding(.top, 22).padding(.bottom, 14)
 
-                BodyEditor(paragraphs: $article.body, placeholder: "Write or paste the story…")
+                BodyFormatBar(format: format).padding(.bottom, 18)
+
+                BodyEditor(paragraphs: $article.body, placeholder: "Write or paste the story…", format: format)
 
                 Rule().padding(.top, 34).padding(.bottom, 30)
 
@@ -54,7 +58,6 @@ struct ArticleEditor: View {
         }
         .scrollContentBackground(.hidden)
         .background(PaperBackground())
-        .safeAreaInset(edge: .bottom, spacing: 0) { StatsBar(article: article) }
         .onChange(of: article) { was, now in store.reflowArt(for: was, now: now); store.scheduleSave() }
     }
 }
@@ -73,34 +76,63 @@ struct Rule: View {
     }
 }
 
+/// A story's desk: every desk in a row, the story's own on a solid tile, which slides to the one chosen.
 struct DeskChip: View {
     @Binding var desk: Desk
+    @State private var hovered: Desk?
+    @State private var frames: [Desk: CGRect] = [:]
+
     var body: some View {
-        Menu {
-            Picker("Desk", selection: $desk) {
-                ForEach(Desk.allCases) { d in Label(d.rawValue, systemImage: d.symbol).tag(d) }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            Chip {
-                HStack(spacing: 5) {
-                    Text(desk.rawValue.uppercased())
+        HStack(spacing: 2) {
+            ForEach(Desk.allCases) { d in
+                let on = d == desk
+                Button { desk = d } label: {
+                    Text(d.rawValue.uppercased())
                         .font(.system(size: 11, weight: .bold))
                         .tracking(1.4)
-                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(on ? Theme.onInk : Theme.ink.opacity(hovered == d ? 1 : 0.6))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
+                .onHover { hovered = $0 ? d : (hovered == d ? nil : hovered) }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("desks")) } action: { frames[d] = $0 }
+                .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
+        .background(alignment: .topLeading) {
+            if let f = frames[desk] {
+                Capsule().fill(Theme.ink).frame(width: f.width, height: f.height).offset(x: f.minX, y: f.minY)
+            }
+        }
+        .coordinateSpace(.named("desks"))
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: desk)
+        .animation(.snappy(duration: 0.12), value: hovered)
         .fixedSize()
+    }
+}
+
+/// Bold, italic and subhead for the story's text, above it.
+struct BodyFormatBar: View {
+    let format: BodyFormat
+    var body: some View {
+        HStack(spacing: 6) {
+            Button { format.view?.toggleBold(nil) } label: { Image(systemName: "bold") }
+                .accessibilityLabel("Bold").help("Bold (⌘B)")
+            Button { format.view?.toggleItalic(nil) } label: { Image(systemName: "italic") }
+                .accessibilityLabel("Italic").help("Italic (⌘I)")
+            Button("Subhead") { format.view?.toggleSubhead(nil) }
+                .help("Subhead (⌥⌘1)")
+        }
+        .quiet(compact: true)
     }
 }
 
 struct BylineField: View {
     @Binding var author: String
     @Binding var title: String
+    var desk: Desk
     @Environment(IssueStore.self) private var store
     @Environment(\.openWindow) private var openWindow
 
@@ -117,7 +149,7 @@ struct BylineField: View {
                     ForEach(store.staff.filter { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }) { m in
                         Button(m.role.isEmpty ? m.name : "\(m.name) — \(m.role)") {
                             author = m.name
-                            title = Theme.bylineTitle(for: m.role)
+                            title = Theme.bylineTitle(for: m, desk: desk)
                         }
                     }
                     if !store.staff.isEmpty { Divider() }
@@ -340,13 +372,6 @@ struct StatsBar: View {
             }
             Spacer()
         }
-        .font(.system(size: 11.5, weight: .medium))
-        .monospacedDigit()
-        .lineLimit(1)
-        .foregroundStyle(.secondary)
-        .padding(.vertical, 8)
-        .background(Theme.raised)
-        .overlay(alignment: .top) { Divider() }
     }
 }
 

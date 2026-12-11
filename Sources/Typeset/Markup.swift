@@ -21,6 +21,37 @@ enum Markup {
         return out
     }
 
+    /// A subhead: a paragraph that is bold from end to end. It is set flush left, where other paragraphs are indented.
+    static func isSubhead(_ p: String) -> Bool {
+        var bold = false, any = false
+        let chars = Array(p)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\\", i + 1 < chars.count { if !bold { return false }; any = true; i += 2; continue }
+            if chars[i] == "*" {
+                if i + 1 < chars.count, chars[i + 1] == "*" { bold.toggle(); i += 2; continue }
+                i += 1; continue
+            }
+            if !chars[i].isWhitespace { if !bold { return false }; any = true }
+            i += 1
+        }
+        return any
+    }
+
+    /// The same of a paragraph of attributed text, by its faces.
+    static func isSubhead(_ s: NSAttributedString, range: NSRange) -> Bool {
+        guard range.length > 0 else { return false }
+        let ns = s.string as NSString
+        var all = true, any = false
+        s.enumerateAttributes(in: range) { attrs, r, stop in
+            guard ns.substring(with: r).contains(where: { !$0.isWhitespace }) else { return }
+            var bold = traits(of: attrs[.font] as? NSFont).1
+            if let b = attrs[boldKey] as? Bool { bold = b }
+            if bold { any = true } else { all = false; stop.pointee = true }
+        }
+        return all && any
+    }
+
     /// A field's markup as runs of text, each italic or not (*italic*; a field has no bold, so ** is dropped).
     static func runs(_ s: String) -> [(text: String, italic: Bool)] {
         var out: [(text: String, italic: Bool)] = [], buf = "", italic = false
@@ -88,7 +119,7 @@ enum Markup {
         return out.map(finish)
     }
 
-    private static func traits(of font: NSFont?) -> (Bool, Bool) {
+    static func traits(of font: NSFont?) -> (Bool, Bool) {
         guard let font else { return (false, false) }
         let t = font.fontDescriptor.symbolicTraits
         let name = font.fontName.lowercased()

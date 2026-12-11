@@ -9,7 +9,7 @@ enum Stage: String, Codable, CaseIterable, Identifiable {
     static let allCases: [Stage] = [.priority, .stories, .pages]
     var id: String { rawValue }
     var title: String {
-        switch self { case .priority: "Sync & Priority"; case .stories: "Edit"; case .pages: "Compose" }
+        switch self { case .priority: "Setup"; case .stories: "Edit"; case .pages: "Compose" }
     }
 }
 

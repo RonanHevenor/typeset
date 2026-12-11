@@ -178,14 +178,21 @@ enum SmartPaste {
         }
     }
 
-    /// The title under a byline nobody gave one: a staff member's own title, otherwise Senior Reporter
-    /// (Senior Reporters for a shared byline). Opinion pieces only take a staff title; others run without one.
+    /// The title under a byline. Opinion: each writer's staff role (none for someone not on staff). Every other desk:
+    /// Senior Reporter for a staff member marked senior, Staff Reporter for anyone else. A shared byline gets one
+    /// title for each writer, made plural when they match ("Staff Reporters").
     static func defaultTitle(_ author: String, desk: Desk, staff: [StaffMember]) -> String {
-        if let member = staff.first(where: { $0.name.caseInsensitiveCompare(author) == .orderedSame }) {
-            return Theme.bylineTitle(for: member.role)
-        }
-        if desk == .opinion { return "" }
-        return author.contains(" and ") ? "Senior Reporters" : "Senior Reporter"
+        let names = Markup.plain(author)
+            .replacingOccurrences(of: ", and ", with: ", ")
+            .replacingOccurrences(of: " and ", with: ", ")
+            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let titles = names.map { name -> String in
+            let member = staff.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            return Theme.bylineTitle(for: member, desk: desk)
+        }.filter { !$0.isEmpty }
+        guard let first = titles.first else { return "" }
+        if titles.count > 1, titles.allSatisfy({ $0 == first }), first.hasSuffix("Reporter") { return first + "s" }
+        return titles.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: " and ")
     }
 
     /// Typographic clean-up: curly quotes, em dashes, single spaces, no leading tabs.

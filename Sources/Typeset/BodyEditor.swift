@@ -6,6 +6,7 @@ import AppKit
 struct BodyEditor: NSViewRepresentable {
     @Binding var paragraphs: [String]
     var placeholder: String
+    var format: BodyFormat? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -30,6 +31,7 @@ struct BodyEditor: NSViewRepresentable {
         tv.textStorage.map { Theme.indentParagraphs($0) }
         tv.delegate = context.coordinator
         context.coordinator.last = paragraphs
+        format?.view = tv
         return tv
     }
 
@@ -67,8 +69,61 @@ struct BodyEditor: NSViewRepresentable {
     }
 }
 
+/// The story's text view, for the buttons above it.
+final class BodyFormat {
+    weak var view: TypesetTextView?
+}
+
 final class TypesetTextView: NSTextView {
     var placeholder = ""
+
+    /// Format › Subhead: the paragraphs the selection touches become subheads (bold from end to end, set flush
+    /// left), or plain text again.
+    @objc func toggleSubhead(_ sender: Any?) {
+        guard let storage = textStorage, storage.length > 0 else { return }
+        let ns = storage.string as NSString
+        var range = ns.paragraphRange(for: selectedRange())
+        while range.length > 0, [0x0A, 0x0D, 0x2029].contains(Int(ns.character(at: NSMaxRange(range) - 1))) { range.length -= 1 }
+        guard range.length > 0 else { return }
+        // every paragraph in the selection already a subhead: back to plain
+        var on = false
+        ns.enumerateSubstrings(in: range, options: [.byParagraphs, .substringNotRequired]) { _, r, _, _ in
+            if r.length > 0, !Markup.isSubhead(storage, range: r) { on = true }
+        }
+        setFaces(in: range) { italic, _ in (italic, on) }
+    }
+
+    @objc func toggleBold(_ sender: Any?) { toggle(bold: true) }
+    @objc func toggleItalic(_ sender: Any?) { toggle(bold: false) }
+
+    /// Bold or italic over the selection, or for what's typed next when nothing is selected.
+    private func toggle(bold: Bool) {
+        guard let storage = textStorage else { return }
+        let range = selectedRange()
+        if range.length == 0 {
+            var (i, b) = Markup.traits(of: typingAttributes[.font] as? NSFont)
+            if bold { b.toggle() } else { i.toggle() }
+            typingAttributes[.font] = Theme.bodyFont(size: Theme.bodySize, italic: i, bold: b)
+            return
+        }
+        let now = Markup.traits(of: storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont)
+        let want = bold ? !now.1 : !now.0
+        setFaces(in: range) { italic, wasBold in bold ? (italic, want) : (want, wasBold) }
+    }
+
+    private func setFaces(in range: NSRange, _ change: (_ italic: Bool, _ bold: Bool) -> (Bool, Bool)) {
+        guard let storage = textStorage, shouldChangeText(in: range, replacementString: nil) else { return }
+        var runs: [(NSRange, NSFont)] = []
+        storage.enumerateAttribute(.font, in: range) { v, r, _ in
+            let (i, b) = Markup.traits(of: v as? NSFont)
+            let (italic, bold) = change(i, b)
+            runs.append((r, Theme.bodyFont(size: Theme.bodySize, italic: italic, bold: bold)))
+        }
+        storage.beginEditing()
+        for (r, f) in runs { storage.addAttribute(.font, value: f, range: r) }
+        storage.endEditing()
+        didChangeText()
+    }
 
     /// Paste keeps only italics/bold and the text itself; everything is re-set in the house style.
     override func paste(_ sender: Any?) {

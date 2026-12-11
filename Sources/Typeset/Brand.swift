@@ -26,19 +26,19 @@ struct DeltaMark: Shape {
     }
 }
 
-/// The delta and "Typeset", in the text colour.
+/// "Typeset" and the delta, in the text colour.
 struct Wordmark: View {
     var size: CGFloat = 28
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: size * 0.22) {
-            DeltaMark()
-                .fill(Theme.ink, style: FillStyle(eoFill: true))
-                .frame(width: size * 0.84, height: size * 0.72)
-                .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
             Text("Typeset")
                 .font(Theme.wordmark(size))
                 .tracking(-0.02 * size)
                 .foregroundStyle(Theme.ink)
+            DeltaMark()
+                .fill(Theme.ink, style: FillStyle(eoFill: true))
+                .frame(width: size * 0.84, height: size * 0.72)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] }
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)
@@ -73,20 +73,23 @@ struct ProminentStyle: ButtonStyle {
     }
 }
 
-/// The Sync & Priority · Edit · Compose switcher: three equal segments and one solid tile behind them, which slides
+/// The Setup · Edit · Compose switcher: three equal segments and one solid tile behind them, which slides
 /// to the step chosen. The tile is one view moved by the step's place (not a tile per segment matched to the
 /// next), so it glides whatever else the toolbar is doing.
 struct StepSwitcher: View {
     let selection: Stage
     let go: (Stage) -> Void
     @State private var hovered: Stage?
+    /// The step the tile is on: the chosen one, a moment later, when the window's slide starts (`StepSlide`).
+    @State private var shown: Stage?
 
     var body: some View {
         let steps = Stage.allCases
-        let at = CGFloat(steps.firstIndex(of: selection) ?? 0)
+        let current = shown ?? selection
+        let at = CGFloat(steps.firstIndex(of: current) ?? 0)
         HStack(spacing: 0) {
             ForEach(steps) { stage in
-                let on = stage == selection
+                let on = stage == current
                 Button { go(stage) } label: {
                     Text(stage.title)
                         .font(.body.weight(.medium))
@@ -109,8 +112,12 @@ struct StepSwitcher: View {
         }
         .padding(2)
         .background(Capsule().fill(Theme.ink.opacity(0.1)))
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: selection)
+        .animation(.spring(response: 0.36, dampingFraction: 1), value: current)
         .animation(.snappy(duration: 0.12), value: hovered)
+        .onChange(of: selection) { _, now in
+            DispatchQueue.main.asyncAfter(deadline: .now() + StepSlide.settle) { shown = now }
+        }
+        .onAppear { shown = selection }
     }
 }
 

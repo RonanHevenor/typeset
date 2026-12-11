@@ -16,7 +16,7 @@ you're changing before you change it, and update it in the same commit when beha
 ./build.sh                      # release build → build/Typeset.app, signed ad hoc, opened
 ./build.sh --no-open            # build only
 ./build.sh --no-open --public   # without Resources/Private: the app as a fresh clone gets it
-tools/make_dmg.sh [out.dmg]     # package build/Typeset.app as a disk image
+tools/make_dmg.sh [out.dmg]     # package build/Typeset.app as a disk image, where it is named Typeset Delta.app
 GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftest
 ```
 
@@ -39,7 +39,7 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
 - `Sources/Typeset/`: the app. Some starting points:
   - `HouseStyle.swift`: every measurement, colour and face of the paper. The look changes here.
   - `Setup.swift`: onboarding. Font check (`FontCheck`), the paper's settings (`Paper`, `PaperSettings`), the
-    *Set Up Typeset* window.
+    *Typeset Settings* window.
   - `Composer*.swift`: setting type and drawing pages. `Generator.swift` makes a paper from ranked stories.
   - `Store*.swift`: the issue being edited (`IssueStore`). `Components.swift` / `BuiltInComponents.swift`: the
     component system and the shipped Header and Folio.
@@ -50,11 +50,19 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
   - Locked pages (`PageLayout.locked`): `LayoutGenerator.run(keeping:)` keeps them, every block of their stories
     (`IssueLayout.pinnedStories`) and placed ads, and plans the rest around them; `IssueStore.edit` refuses any
     change that reaches a locked page. `SelfTest+lock.swift` checks both.
-  - The three steps (`Stage`, Layout.swift): Sync & Priority (`.priority`, PriorityScreen.swift), Edit
-    (`.stories`), Compose (`.pages`). The raw values are what issue files hold; `Stage.allCases` is the order shown.
+  - The three steps (`Stage`, Layout.swift): Setup (`.priority`, PriorityScreen.swift: the issue manager down the
+    side, Sync & Priority beside it), Edit (`.stories`), Compose (`.pages`). The raw values are what issue files
+    hold; `Stage.allCases` is the order shown. `StepSlide.swift` slides between them with pictures of the two
+    steps, not the live views.
+  - `IssueManager.swift`: the `.typeset` files in Downloads and Documents, versions of one issue (same volume and
+    edition) together, the latest first; choosing one opens it. An issue with a file is autosaved to that file
+    (`autosaveFile`, IssueStore+Files.swift). `TYPESET_ISSUE_DIRS` points a test run at other folders.
+  - A subhead is a body paragraph that is bold from end to end (`Markup.isSubhead`): the editor, the composer and
+    the InDesign export set it flush left.
   - Sync (`Store+Sync.swift`): the table of stories by parts, what's ticked (`syncParts`), the live check and the
     sync. `WebIndex.swift`: the last year of the website's stories kept on the Mac, and its fuzzy search.
-  - The look (`Brand.swift`, `Theme.ink` / `onInk` / `ground` / `raised`): white on black, always dark. Colour in
+  - The look (`Brand.swift`, `Theme.ink` / `onInk` / `ground` / `raised`): white on black, always dark. Backgrounds
+    are black; `raised` is for the bar along the bottom, which runs the whole width of the window. Colour in
     the chrome only where it means something (red a problem, orange pending or differing, green done).
   - `SidebarSplit` (ContentView.swift): the window's sidebar. It is the app's own, not `NavigationSplitView`,
     whose one remembered width for every step is how the sidebar used to get lost. Don't put it back.
@@ -80,6 +88,8 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
 - New faces the house style uses go in `FontCheck.faces` (and `README.md`'s font table), so setup reports them.
 - If you change `HouseStyle.Front` or `HouseStyle.Folio`, run `tools/make_components.sh` (after `./build.sh
   --no-open`) and commit the regenerated `Resources/Components`.
+- The app is called Typeset, everywhere, and nothing else. The one exception is the name the Dock and the app
+  switcher show, Typeset Delta (`CFBundleDisplayName` and the bundle's name inside the disk image).
 - No explanatory captions, hints or footnotes in the interface: titles and labels only. A tooltip names the
   control; it doesn't teach.
 - Commit messages are one plain sentence saying what changed, as the user sees it (see `git log`).

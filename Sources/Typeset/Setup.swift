@@ -49,9 +49,18 @@ enum Paper {
     /// The saved settings, else the bundle's defaults (paper.json, or a bare staff.json), else nothing.
     private static func load() -> PaperSettings {
         let dec = JSONDecoder()
-        if let d = try? Data(contentsOf: fileURL), let s = try? dec.decode(PaperSettings.self, from: d) { return s }
+        var bundled: PaperSettings?
         if let u = Bundle.main.url(forResource: "paper", withExtension: "json"),
-           let d = try? Data(contentsOf: u), let s = try? dec.decode(PaperSettings.self, from: d) { return s }
+           let d = try? Data(contentsOf: u) { bundled = try? dec.decode(PaperSettings.self, from: d) }
+        if let d = try? Data(contentsOf: fileURL), var s = try? dec.decode(PaperSettings.self, from: d) {
+            if let b = bundled {
+                if s.name.isEmpty { s.name = b.name }
+                if s.website.isEmpty { s.website = b.website }
+                if s.staff.isEmpty { s.staff = b.staff }
+            }
+            return s
+        }
+        if let bundled { return bundled }
         var s = PaperSettings()
         if let u = Bundle.main.url(forResource: "staff", withExtension: "json"),
            let d = try? Data(contentsOf: u), let staff = try? dec.decode([StaffMember].self, from: d) { s.staff = staff }
@@ -229,8 +238,8 @@ final class Setup {
     var shouldOpenOnLaunch: Bool {
         let env = ProcessInfo.processInfo.environment
         if env["TYPESET_SETUP"] == "1" { return true }          // to look at it from a test run
-        guard env["GALLEY_DATA_DIR"] == nil, !UserDefaults.standard.bool(forKey: Self.seenKey) else { return false }
-        return !missingFonts.isEmpty || !Paper.isConfigured
+        guard env["GALLEY_DATA_DIR"] == nil else { return false }
+        return !UserDefaults.standard.bool(forKey: Self.seenKey)
     }
 }
 
@@ -240,12 +249,44 @@ struct SetupView: View {
     @State private var setup = Setup.shared
     @State private var fontNote: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
+    @State private var oldCopies = OldVersions.find()
+    @State private var replaceFailed: [String] = []
+    @State private var removeOld = true
+    /// Set when the window opens: before setup has been done once, it explains itself; after, it's just the settings.
+    @State private var firstRun = !UserDefaults.standard.bool(forKey: Setup.seenKey)
+
+    @State private var formOpacity = 1.0
+    @State private var hintOpacity = 0.0
+    @State private var logoOpacity = 0.0
 
     var body: some View {
+        ZStack {
+            form.opacity(formOpacity).allowsHitTesting(formOpacity == 1)
+            Text("Find these anytime in File › Typeset Settings")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Theme.ink)
+                .opacity(hintOpacity)
+                .allowsHitTesting(false)
+            Wordmark(size: 120)
+                .opacity(logoOpacity)
+                .allowsHitTesting(false)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            // the window keeps its state between openings: after the first run's Apply the form was left cleared
+            formOpacity = 1; hintOpacity = 0; logoOpacity = 0
+            firstRun = !UserDefaults.standard.bool(forKey: Setup.seenKey)
+            oldCopies = OldVersions.find()
+        }
+    }
+
+    private var form: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     header
+                    if !oldCopies.isEmpty { oldCopiesSection; Divider() }
                     fontsSection
                     Divider()
                     paperSection
@@ -255,26 +296,133 @@ struct SetupView: View {
             }
             Divider()
             HStack {
-                Text("Change any of this later from Typeset › Set Up Typeset…")
-                    .font(.callout).foregroundStyle(.secondary)
                 Spacer()
-                Button("Done") { UserDefaults.standard.set(true, forKey: Setup.seenKey); dismiss() }
+                Button("Apply") { apply() }
+                    .buttonStyle(ProminentStyle())
                     .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 28).padding(.vertical, 14)
         }
         .frame(minWidth: 620, idealWidth: 680, minHeight: 680, idealHeight: 780)
         .onAppear { setup.recheckFonts() }
-        .onDisappear { UserDefaults.standard.set(true, forKey: Setup.seenKey) }
+        .onDisappear {
+            UserDefaults.standard.set(true, forKey: Setup.seenKey)
+            if !NSApp.windows.contains(where: { $0.isVisible && ($0.identifier?.rawValue.hasPrefix("main") ?? false) }) { openWindow(id: "main") }
+        }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Wordmark(size: 34)
-            Text("Typeset lays out a tabloid newspaper in a fixed house style. Two things to set up: the fonts, which " +
-                 "decide how the pages look and fit, and your paper's details, which are optional and can be filled in as you go.")
-                .fixedSize(horizontal: false, vertical: true)
-                .foregroundStyle(.secondary)
+            if let logo = Bundle.main.url(forResource: "setup-logo", withExtension: "pdf").flatMap(NSImage.init(contentsOf:)) {
+                HStack(alignment: .center, spacing: 14) {
+                    Wordmark(size: 34)
+                    Image(systemName: "xmark").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
+                    Image(nsImage: logo).resizable().scaledToFit()
+                        .frame(maxWidth: 240, maxHeight: 42)
+                }
+            } else {
+                Wordmark(size: 34)
+            }
+            if firstRun {
+                Text("Typeset lays out a tabloid newspaper in a fixed house style. Two things to set up: the fonts, which " +
+                     "decide how the pages look and fit, and your paper's details, which are optional and can be filled in as you go.")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func apply() {
+        if removeOld, !oldCopies.isEmpty {
+            replaceFailed = OldVersions.replace(oldCopies)
+            oldCopies = OldVersions.find()
+            guard replaceFailed.isEmpty else { return }
+        }
+        UserDefaults.standard.set(true, forKey: Setup.seenKey)
+        if firstRun { Task { await intro() } } else { dismiss() }
+    }
+
+    /// After the first setup: the form clears, where to find it again, the logo, the window grows to the screen
+    /// around it, and the app itself takes its place.
+    @MainActor private func intro() async {
+        func fade(_ d: Double, _ change: () -> Void) async {
+            withAnimation(.easeInOut(duration: d)) { change() }
+            try? await Task.sleep(for: .seconds(d))
+        }
+        func pause(_ d: Double) async { try? await Task.sleep(for: .seconds(d)) }
+        let window = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("setup") ?? false }
+        let frameBefore = window?.frame, maskBefore = window?.styleMask
+        let minBefore = window?.contentMinSize, maxBefore = window?.contentMaxSize
+
+        await fade(0.4) { formOpacity = 0 }
+        await fade(0.6) { hintOpacity = 1 }
+        await pause(1.6)
+        await fade(0.5) { hintOpacity = 0 }
+        await pause(0.2)
+        await fade(0.7) { logoOpacity = 1 }
+        await pause(0.8)
+        if let window, let screen = window.screen ?? NSScreen.main {
+            window.styleMask.insert(.resizable)
+            window.contentMinSize = .zero
+            window.contentMaxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.7
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                window.animator().setFrame(screen.visibleFrame, display: true)
+            }, completionHandler: nil)
+            await pause(0.8)
+        }
+        await fade(0.6) { logoOpacity = 0 }
+
+        openWindow(id: "main")
+        await pause(0.15)
+        if let main = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") ?? false }) {
+            main.alphaValue = 0
+            if let window { main.setFrame(window.frame, display: true) }
+            main.makeKeyAndOrderFront(nil)
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.5
+                main.animator().alphaValue = 1
+            }, completionHandler: nil)
+            await pause(0.55)
+        }
+        dismiss()
+        // the window as it was, for the next time Settings opens
+        if let window, let frameBefore, let maskBefore, let minBefore, let maxBefore {
+            window.styleMask = maskBefore
+            window.contentMinSize = minBefore
+            window.contentMaxSize = maxBefore
+            window.setFrame(frameBefore, display: false)
+        }
+        formOpacity = 1; hintOpacity = 0; logoOpacity = 0; firstRun = false
+    }
+
+    // MARK: older copies
+
+    private var oldCopiesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(oldCopies.count == 1 ? "Older Typeset" : "Older Typesets").font(.title2.weight(.semibold))
+            VStack(spacing: 0) {
+                ForEach(oldCopies, id: \.self) { url in
+                    HStack {
+                        Text(url.path).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(OldVersions.version(of: url)).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    if url != oldCopies.last { Divider() }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.ground))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.1)))
+            HStack {
+                Toggle("Remove All", isOn: $removeOld).toggleStyle(.checkbox)
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(oldCopies) }
+                Spacer()
+            }
+            if !replaceFailed.isEmpty {
+                Text("Couldn't replace: \(replaceFailed.joined(separator: ", "))").font(.callout).foregroundStyle(.red)
+            }
         }
     }
 
@@ -303,7 +451,7 @@ struct SetupView: View {
                     if fam.id != FontCheck.families.last?.id { Divider() }
                 }
             }
-            .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.ground))
             .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.1)))
             HStack {
                 Button("Add Font Files…") { chooseFonts() }
@@ -444,14 +592,13 @@ struct SetupView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Staff").font(.headline)
-                Text("Pick a byline from this list in the article editor; the title is filled in from the role.")
-                    .font(.callout).foregroundStyle(.secondary)
             }
             VStack(spacing: 6) {
                 ForEach($setup.paper.staff.indices, id: \.self) { i in
                     HStack {
                         TextField("Name", text: $setup.paper.staff[i].name)
                         TextField("Role, e.g. News Editor", text: $setup.paper.staff[i].role)
+                        Toggle("Senior", isOn: $setup.paper.staff[i].senior).toggleStyle(.checkbox)
                         Button { setup.paper.staff.remove(at: i) } label: { Image(systemName: "minus.circle") }
                             .buttonStyle(.borderless)
                             .help("Remove")
@@ -476,7 +623,8 @@ extension Paper {
 struct SetupCommand: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
-        Button("Set Up Typeset…") { openWindow(id: "setup") }
+        Button("Typeset Settings…") { openWindow(id: "setup") }
+            .keyboardShortcut(",")
     }
 }
 

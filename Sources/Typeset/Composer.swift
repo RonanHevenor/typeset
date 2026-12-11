@@ -448,7 +448,8 @@ final class Composer {
 
     // MARK: styles
 
-    /// The Body style. A story's first paragraph is set flush left (`first`); every later one is indented.
+    /// The Body style. A story's first paragraph and its subheads (`Markup.isSubhead`) are set flush left (`first`);
+    /// every other one is indented.
     static func bodyStyle(leading: CGFloat = HouseStyle.leading, first: Bool = false) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
         p.alignment = .justified
@@ -474,8 +475,8 @@ final class Composer {
         let s = NSMutableAttributedString(attributedString: Markup.attributed(Self.paragraphs(of: a), size: HouseStyle.bodySize))
         let all = NSRange(location: 0, length: s.length)
         s.addAttributes([.paragraphStyle: Self.bodyStyle(leading: fit.leading), .foregroundColor: HouseStyle.ink, .ligature: 1, Self.language: "en"], range: all)
-        if let first = Self.paragraphRanges(s.string).first {      // the first paragraph flush left
-            s.addAttribute(.paragraphStyle, value: Self.bodyStyle(leading: fit.leading, first: true), range: first)
+        for (i, r) in Self.paragraphRanges(s.string).enumerated() where i == 0 || Markup.isSubhead(s, range: r) {
+            s.addAttribute(.paragraphStyle, value: Self.bodyStyle(leading: fit.leading, first: true), range: r)      // the first paragraph and subheads flush left
         }
         if fit.level != 0 { Self.space(s, range: all, as: fit) }
         if !fit.local.isEmpty {
@@ -623,7 +624,8 @@ final class Composer {
         var options: [[Option]] = []
         for (i, p) in paragraphs.enumerated() {
             if stopped || shouldStop?() == true { stopped = true; return nil }
-            let lines = paragraphLines(p, width: width, base: base, first: i == 0)
+            let first = i == 0 || Markup.isSubhead(p)
+            let lines = paragraphLines(p, width: width, base: base, first: first)
             let position = 1 + 0.5 * Double(n - 1 - i) / Double(n)
             var best: [Int: Option] = [:]                   // the cheapest way to each gain
             let length = (p as NSString).length
@@ -640,7 +642,7 @@ final class Composer {
                 // every strength is tried: hyphenation means a stronger setting can now and then gain fewer lines
                 for level in levels {
                     let tail = Tail(from: from, level: level)
-                    let g = Int(dir) * (tailLineCount(p, width: width, base: base, tail: tail, first: i == 0) - lines.count)
+                    let g = Int(dir) * (tailLineCount(p, width: width, base: base, tail: tail, first: first) - lines.count)
                     guard g >= 1 else { continue }
                     // strength squared: moving a big run a little beats moving a small run a lot
                     let d = abs(level - base)

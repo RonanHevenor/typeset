@@ -133,6 +133,52 @@ extension IssueStore {
         }
     }
 
+    // MARK: autosave
+
+    /// One file is written at a time, off the main thread.
+    static let fileQueue = DispatchQueue(label: "typeset.issue-file")
+
+    /// Whether the issue can go to its file without a question: it has one that's still there, it has changed, and
+    /// none of its pictures would be dropped.
+    private var autosaveTarget: URL? {
+        guard !isEditingTemplate, isEdited, let url = saveTarget(), IssueFile.missingPictures(issue).isEmpty else { return nil }
+        return url
+    }
+
+    /// Writes the issue to its `.typeset` file in the background, a moment after the work stops (`scheduleSave`).
+    /// An issue with no file yet stays in the working copy until it is saved somewhere.
+    func autosaveFile() {
+        guard let url = autosaveTarget else { return }
+        let snapshot = issue
+        guard let digest = (try? Self.encoder().encode(snapshot)).map(Self.digest) else { return }
+        Self.fileQueue.async {
+            guard (try? IssueFile.write(snapshot, to: url)) != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.document.url?.standardizedFileURL == url.standardizedFileURL else { return }
+                self.document.savedDigest = digest
+                self.document.isEdited = self.currentDigest() != digest
+                self.persistDocument()
+                IssueShelf.shared.refresh(also: url)
+            }
+        }
+    }
+
+    /// The same, before anything that can't wait for the background: quitting, or changing to another issue.
+    func saveFileNow() {
+        guard composer.worker != nil else { return }                // only in the app
+        Self.fileQueue.sync {}
+        if let url = autosaveTarget { _ = try? save(to: url) }
+    }
+
+    /// The issue manager's choice: this issue goes to its file as it stands, and the chosen one takes its place
+    /// on the Setup step.
+    func switchIssue(to url: URL) {
+        if let current = fileURL, current.standardizedFileURL == url.standardizedFileURL { return }
+        flushSave()
+        saveFileNow()
+        openPrompting(url, staying: true)
+    }
+
     // MARK: the steps, without any panels (the self-tests drive these)
 
     /// Writes the issue to `url` as a `.typeset` file and makes that the issue's file. Returns the pictures that
@@ -153,9 +199,11 @@ extension IssueStore {
     }
 
     /// Replaces the issue with the one in `url`. Unsaved work is kept as a backup beside the working copy first.
-    func open(_ url: URL) throws {
+    /// `staying`: the window keeps the step it is on, whichever one the file was left at.
+    func open(_ url: URL, staying: Bool = false) throws {
         if url.pathExtension.lowercased() == IssueTemplate.fileExtension { try openTemplate(url); return }
-        let opened = try IssueFile.read(url, mediaDir: Self.mediaDir)
+        var opened = try IssueFile.read(url, mediaDir: Self.mediaDir)
+        if staying, !isEditingTemplate { opened.stage = issue.stage }
         flushSave()
         if needsSave {
             let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd-HHmmss"
@@ -331,7 +379,7 @@ extension IssueStore {
     }
 
     /// Opens `url` (from Open…, Open Recent, the library or the Finder), offering to save unsaved work first.
-    func openPrompting(_ url: URL) {
+    func openPrompting(_ url: URL, staying: Bool = false) {
         if let current = fileURL, current.standardizedFileURL == url.standardizedFileURL, !isEdited { return }
         guard FileManager.default.fileExists(atPath: url.path) else {
             fileAlert("“\(url.lastPathComponent)” isn't there any more", "It was in \(url.deletingLastPathComponent().path).")
@@ -351,7 +399,7 @@ extension IssueStore {
             default: return
             }
         }
-        do { try open(url) } catch { fileAlert("Couldn't open that file", error.localizedDescription) }
+        do { try open(url, staying: staying) } catch { fileAlert("Couldn't open that file", error.localizedDescription) }
     }
 
     /// File › Revert to Saved.

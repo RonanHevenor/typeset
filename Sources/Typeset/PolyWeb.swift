@@ -428,7 +428,8 @@ enum PolyWeb {
             authors = d.staffAuthors.compactMap { known[$0] } + d.writeIns
         }
         s.author = byline(authors)
-        s.authorTitle = d.titles.isEmpty ? SmartPaste.defaultTitle(s.author, desk: s.desk, staff: []) : combined(d.titles)
+        s.authorTitle = s.desk == .opinion && !d.titles.isEmpty ? combined(d.titles)
+            : SmartPaste.defaultTitle(s.author, desk: s.desk, staff: Paper.settings.staff)
 
         var uncredited = 0
         for (i, p) in s.photos.enumerated() where p.credit.isEmpty {

@@ -10,8 +10,8 @@ enum Theme {
     static let rule = Color.primary.opacity(0.14)
 
     // The app's own colours (not the paper's): white on black, always (Brand.swift; the app is dark whatever the
-    // Mac is set to). `ink` is the white, `ground` the black the windows are, `raised` the near-black of what sits
-    // on it (a sidebar, a bar), and `onInk` what's set on a solid white tile. Red in the app's chrome means a
+    // Mac is set to). `ink` is the white, `ground` the black the windows and everything in them are, `raised` the near-black of
+    // the bar along the bottom and nothing else, and `onInk` what's set on a solid white tile. Red in the app's chrome means a
     // problem, nothing else.
     static let ink = Color.white
     static let onInk = Color.black
@@ -59,27 +59,26 @@ enum Theme {
         return p
     }
 
-    /// Sets the editor's text as the paper does: every paragraph indented but the first.
+    /// Sets the editor's text as the paper does: every paragraph indented but the first and the subheads.
     static func indentParagraphs(_ s: NSMutableAttributedString, size: CGFloat = bodySize) {
         guard s.length > 0 else { return }
         let ns = s.string as NSString
-        let first = ns.paragraphRange(for: NSRange(location: 0, length: 0))
+        let flush = bodyParagraphStyle(size: size, first: true), indented = bodyParagraphStyle(size: size)
         s.beginEditing()
-        s.addAttribute(.paragraphStyle, value: bodyParagraphStyle(size: size, first: true), range: first)
-        if NSMaxRange(first) < s.length {
-            s.addAttribute(.paragraphStyle, value: bodyParagraphStyle(size: size),
-                           range: NSRange(location: NSMaxRange(first), length: s.length - NSMaxRange(first)))
+        var at = 0
+        while at < ns.length {
+            let r = ns.paragraphRange(for: NSRange(location: at, length: 0))
+            // the story's first paragraph and its subheads are flush left
+            s.addAttribute(.paragraphStyle, value: at == 0 || Markup.isSubhead(s, range: r) ? flush : indented, range: r)
+            at = NSMaxRange(r)
         }
         s.endEditing()
     }
 
-    /// Byline titles used in the paper, derived from a staff-box role.
-    static func bylineTitle(for role: String) -> String {
-        let r = role.lowercased()
-        if r.contains("editor in chief") { return "Editor in Chief" }
-        if r.contains("managing editor") { return role }
-        if r.contains("editor") || r.contains("director") || r.contains("manager") { return role }
-        return "Staff Reporter"
+    /// A writer's byline title: their real role in Opinion, Senior or Staff Reporter on every other desk.
+    static func bylineTitle(for member: StaffMember?, desk: Desk) -> String {
+        if desk == .opinion { return member?.role ?? "" }
+        return member?.senior == true ? "Senior Reporter" : "Staff Reporter"
     }
 
     /// Rough length in the paper's columns: about 49 characters a line, 78 lines to a full column.

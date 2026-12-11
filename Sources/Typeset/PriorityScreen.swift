@@ -1,12 +1,16 @@
 import SwiftUI
 
-/// Step one: the stories, checked against the website and dragged into order of importance. A table: a story to
+/// Step one, Setup: the issue manager down the side (IssueManager.swift), and beside it the issue's stories,
+/// checked against the website and dragged into order of importance. A table: a story to
 /// a row, a part of it (headline, byline, text, photos…) to a column, a box to tick where the two meet. Sync takes
 /// the ticked parts from the website. Stories come in here too: from the clipboard, from the year of website
 /// stories kept on this Mac, or new.
 struct PriorityScreen: View {
     @Environment(IssueStore.self) private var store
     @State private var selection: Set<Article.ID> = []
+    /// Where the table and its first row lie across the window, so the column titles sit exactly over the columns.
+    @State private var tableSpan: [CGFloat] = []
+    @State private var rowSpan: [CGFloat] = []
 
     enum Col {
         static let tick: CGFloat = 30, rank: CGFloat = 40, part: CGFloat = 62, status: CGFloat = 132, badge: CGFloat = 104
@@ -14,17 +18,22 @@ struct PriorityScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            AddStoriesBar()
-            if store.issue.articles.isEmpty {
-                ContentUnavailableView { Label("No Stories Yet", systemImage: "newspaper") }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                table
+        SidebarSplit(name: "setup", ideal: 236, range: 190...380) {
+            IssueManager()
+        } detail: {
+            VStack(spacing: 0) {
+                header
+                AddStoriesBar()
+                if store.issue.articles.isEmpty {
+                    ContentUnavailableView { Label("No Stories Yet", systemImage: "newspaper") }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    table
+                }
             }
+            .background(Theme.ground)
         }
-        .background(Theme.ground)
+        .id(store.layoutResets)
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         .onAppear {
             store.readClipboard()
@@ -39,11 +48,20 @@ struct PriorityScreen: View {
         let placements = store.placements
         // the column titles are the table's own row above the list, not a list header: nothing of the system's
         // behind them, and they stay put while the stories scroll
+        let margin = Col.rowInsets.leading + 7                  // the list's own margin, until a row has been measured
+        let measured = tableSpan.count == 2 && rowSpan.count == 2
         return VStack(spacing: 0) {
             SyncColumnHeader()
+                .padding(.leading, measured ? max(0, rowSpan[0] - tableSpan[0]) : margin)
+                .padding(.trailing, measured ? max(0, tableSpan[1] - rowSpan[1]) : margin)
+                .overlay(alignment: .bottom) { Hairline() }
             List(selection: $selection) {
                 ForEach(Array(store.issue.articles.enumerated()), id: \.element.id) { i, a in
                     SyncRow(rank: i + 1, article: a, placement: placements[a.id] ?? .inside)
+                        .onGeometryChange(for: [CGFloat].self) { g in
+                            let f = g.frame(in: .global)
+                            return [f.minX.rounded(), f.maxX.rounded()]
+                        } action: { if i == 0 { rowSpan = $0 } }
                         .tag(a.id)
                         .listRowInsets(Col.rowInsets)
                         .listRowSeparatorTint(Theme.ink.opacity(0.12))
@@ -59,6 +77,10 @@ struct PriorityScreen: View {
             .scrollContentBackground(.hidden)
             .animation(.snappy, value: store.issue.articles.map(\.id))
         }
+        .onGeometryChange(for: [CGFloat].self) { g in
+            let f = g.frame(in: .global)
+            return [f.minX.rounded(), f.maxX.rounded()]
+        } action: { tableSpan = $0 }
         .frame(maxWidth: 1180)
         .frame(maxWidth: .infinity)
     }
@@ -150,8 +172,9 @@ struct PriorityScreen: View {
 
 /// A box to tick: on, off, or (for a row or column of boxes that don't agree) in between.
 struct TickBox: View {
+    static let side: CGFloat = 16
     let state: Bool?
-    var size: CGFloat = 16
+    var size: CGFloat = TickBox.side
     let action: (Bool) -> Void
     @State private var hovering = false
 
@@ -182,29 +205,29 @@ struct SyncColumnHeader: View {
     typealias Col = PriorityScreen.Col
 
     var body: some View {
-        HStack(spacing: 0) {
+        // every box is one size and they sit on one line: the titles above it, the other columns' titles on it
+        HStack(alignment: .bottom, spacing: 0) {
             TickBox(state: store.allTicks()) { store.setSyncAll($0) }
                 .frame(width: Col.tick, alignment: .leading)
                 .help("Every part of every story")
-            Text("Story").frame(maxWidth: .infinity, alignment: .leading).padding(.leading, Col.rank)
+            Text("Story").frame(maxWidth: .infinity, minHeight: TickBox.side, alignment: .leading).padding(.leading, Col.rank)
             ForEach(SyncPart.allCases) { part in
                 VStack(spacing: 6) {
                     Text(part.title)
-                    TickBox(state: store.columnTicks(part), size: 14) { store.setSync($0, part: part) }
+                    TickBox(state: store.columnTicks(part)) { store.setSync($0, part: part) }
                 }
                 .frame(width: Col.part)
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("\(part.title), every story")
             }
-            Text("Website").frame(width: Col.status, alignment: .leading).padding(.leading, 10)
-            Text("Runs").frame(width: Col.badge, alignment: .trailing)
+            Text("Website").frame(width: Col.status, height: TickBox.side, alignment: .leading).padding(.leading, 10)
+            Text("Runs").frame(width: Col.badge, height: TickBox.side, alignment: .trailing)
         }
         .font(.caption.weight(.medium))
         .foregroundStyle(Theme.ink.opacity(0.6))
+        .lineLimit(1)
         .padding(.top, 4)
         .padding(.bottom, 9)
-        .padding(.horizontal, Col.rowInsets.leading + 7)       // as the rows under it are inset, and the list's own margin
-        .overlay(alignment: .bottom) { Hairline() }
     }
 }
 
@@ -219,8 +242,11 @@ struct SyncRow: View {
     var body: some View {
         let state = store.sync[article.id]
         HStack(spacing: 0) {
-            TickBox(state: store.rowTicks(article.id)) { store.setSync($0, story: article.id) }
-                .frame(width: Col.tick, alignment: .leading)
+            VStack(spacing: 3) {
+                TickBox(state: store.rowTicks(article.id)) { store.setSync($0, story: article.id) }
+                Text(" ").font(SyncCell.noteFont)                 // as tall as a part's box and the note under it
+            }
+            .frame(width: Col.tick, alignment: .leading)
             Text("\(rank)")
                 .font(Theme.headline(24))
                 .monospacedDigit()
@@ -275,6 +301,7 @@ struct SyncCell: View {
     let applied: Bool
     let found: Bool
     let action: (Bool) -> Void
+    static let noteFont = Font.system(size: 9.5, weight: .medium)
 
     var body: some View {
         VStack(spacing: 3) {
@@ -290,7 +317,7 @@ struct SyncCell: View {
                     Text(" ")
                 }
             }
-            .font(.system(size: 9.5, weight: .medium))
+            .font(Self.noteFont)
             .lineLimit(1)
             .minimumScaleFactor(0.8)
             .transition(.opacity.combined(with: .scale(scale: 0.8)))
@@ -378,24 +405,26 @@ struct AddStoriesBar: View {
                         .transition(.opacity)
                 }
             }
-            if let find = store.clipboard { ClipboardCard(find: find).transition(.move(edge: .top).combined(with: .opacity)) }
+            if let find = store.clipboard { ClipboardCard(find: find).transition(.opacity) }
             if !results.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(results) { e in
                         WebResultRow(entry: e) { query = ""; searching = false }
+                            .transition(.opacity)
                         if e.id != results.last?.id { Divider().padding(.leading, 12) }
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
-                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.ground))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))       // what changes, changes inside the box
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
+                .transition(.opacity)
             } else if !query.trimmed.isEmpty, !index.loading {
                 Text("No story on the website fits “\(query.trimmed)”")
                     .font(.callout).foregroundStyle(.secondary)
                     .transition(.opacity)
             }
         }
-        .animation(.snappy, value: results.map(\.id))
+        .animation(.snappy(duration: 0.18), value: results.map(\.id))
         .animation(.snappy, value: store.clipboard == nil)
         .frame(maxWidth: 1160, alignment: .leading)
         .padding(.horizontal, 28)
@@ -505,7 +534,7 @@ struct ClipboardCard: View {
                 .accessibilityLabel("Dismiss")
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.07)))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.ground))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
     }
 }

@@ -8,7 +8,7 @@ OUT=${1:-build/Typeset.dmg}
 test -d "$APP" || { echo "no $APP: run ./build.sh --no-open first" >&2; exit 1; }
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
-cp -R "$APP" "$STAGE/"
+cp -R "$APP" "$STAGE/Typeset Delta.app"      # its name in the Dock and the app switcher; everywhere else it is Typeset
 ln -s /Applications "$STAGE/Applications"
 rm -f "$OUT"
 hdiutil create -quiet -volname Typeset -srcfolder "$STAGE" -ov -format UDZO "$OUT"

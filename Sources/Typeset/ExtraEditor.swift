@@ -74,7 +74,7 @@ struct ExtraEditor: View {
         .frame(maxWidth: .infinity)
         .frame(maxHeight: 420)
         .padding(16)
-        .background(Color(nsColor: .controlBackgroundColor), in: shape)
+        .background(Theme.ground, in: shape)
         .overlay(shape.strokeBorder(.separator, lineWidth: 0.5))
     }
 

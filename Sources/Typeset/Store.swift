@@ -7,11 +7,12 @@ import UniformTypeIdentifiers
 @Observable
 final class IssueStore {
     var issue = Issue() {
-        didSet {
+        willSet {
             // which way the window slides when the step changes: on towards Compose, or back
-            guard issue.stage != oldValue.stage else { return }
+            guard newValue.stage != issue.stage else { return }
             let order = Stage.allCases
-            stepForward = (order.firstIndex(of: issue.stage) ?? 0) >= (order.firstIndex(of: oldValue.stage) ?? 0)
+            stepForward = (order.firstIndex(of: newValue.stage) ?? 0) >= (order.firstIndex(of: issue.stage) ?? 0)
+            if !document.isTemplate { StepSlide.shared.begin(forward: stepForward) }
         }
     }
     @ObservationIgnored var stepForward = true
@@ -49,7 +50,7 @@ final class IssueStore {
         restoreDocument()
         // a save still waiting when the app quits is written before it goes
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.flushSave() }
+            MainActor.assumeIsolated { self?.flushSave(); self?.saveFileNow() }
         }
         composer.onLostDrag = { [weak self] in
             DispatchQueue.main.async { self?.recoverLostDrag() }
@@ -114,7 +115,9 @@ final class IssueStore {
             // then, still idle: set the pages for the stories as they now stand, so Compose opens at once and its
             // fits are already on their way. Only in the app (a background worker), and never while typing.
             try? await Task.sleep(for: .milliseconds(900))
-            guard !Task.isCancelled, let self, self.composer.worker != nil, self.issue.stage != .pages, self.issue.layout != nil else { return }
+            guard !Task.isCancelled, let self, self.composer.worker != nil else { return }
+            self.autosaveFile()                 // the issue's own file follows the work
+            guard self.issue.stage != .pages, self.issue.layout != nil else { return }
             _ = self.displayPages
         }
     }

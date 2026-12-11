@@ -63,7 +63,7 @@ extension SelfTest {
               s.body.enumerated().filter { $0.offset >= body.count || body[$0.offset] != $0.element }.map { "\($0.offset): \($0.element)" }.joined(separator: " | ") + " (\(s.body.count) of \(body.count))")
         check("the headline keeps its italics", s.headline == "The *Fair* returns" && s.kicker == "Campus Life" && s.desk == .features, s.headline)
         check("the byline has every author and their titles",
-              s.author == "Ava Brook and Jo Hale, Class of 2020" && s.authorTitle == "Senior Reporter", s.author + " — " + s.authorTitle)
+              s.author == "Ava Brook and Jo Hale, Class of 2020" && s.authorTitle == "Staff Reporters", s.author + " — " + s.authorTitle)
         let photos = s.photos.map { "\($0.media ?? 0) \($0.filename) | \($0.caption) | \($0.credit)" }
         let wanted = [
             "10 Lead Photo #1.jpg | The midway at dusk. | Ava Brook/The Polytechnic",
