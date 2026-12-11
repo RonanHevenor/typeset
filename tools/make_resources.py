@@ -170,7 +170,7 @@ def icon():
         if os.environ.get("ICON_MARK", "orbs") == "orbs":          # three orbs in a triangle, for the 3
             # three orbs at the corners of a lopsided triangle, each smaller than the last: the large one low on the
             # left, the middle one high, the small one out to the right. (size, across, down) as fractions of the tile
-            for size, ox, oy in ((0.33, -0.14, 0.11), (0.2, 0.07, -0.21), (0.12, 0.25, 0.07)):
+            for size, ox, oy in ((0.33, -0.14, 0.11), (0.2, 0.07, -0.21), (0.16, 0.24, 0.07)):
                 r, x, y = size * t / 2, cx + ox * t, cy + oy * t
                 d.ellipse((x - r, y - r, x + r, y + r), fill=255)
         else:                                                      # ICON_MARK=bars: a II, its stems meeting the border
