@@ -63,6 +63,18 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
   - `IssueManager.swift`: the `.typeset` files in Downloads and Documents, versions of one issue (same volume and
     edition) together, the latest first; choosing one opens it. An issue with a file is autosaved to that file
     (`autosaveFile`, IssueStore+Files.swift). `TYPESET_ISSUE_DIRS` points a test run at other folders.
+  - Cloud Sync (`CloudSync.swift`, `CloudPages.swift`, `CloudViews.swift`): on only when the paper's settings name
+    a server (`syncServer` in `paper.json`; the public build has none) and someone has signed in with a CMS
+    account in Typeset Settings. Every `.typeset` file the app knows of (Downloads, Documents, and everywhere it
+    has saved or opened one, `KnownFiles`) goes both ways with the server. A file's identity is kept in
+    `cloud-files.json` beside the working copy, not in the file, so a copy is a version of its own; a file
+    belongs to whoever sent it first. What's sent is the file's parts by checksum, in pieces, with big pictures
+    cut down (`CloudEngine.rendition`). The open issue's pages go up as PDFs and pictures a while after the
+    editing stops. The box at the right end of every bottom bar (`BottomBar`, `SyncBadge`) shows the state: green,
+    blue, or red with the reason. The server is the separate `typeset-cloud` repository. For a test run:
+    `TYPESET_SYNC_SERVER`, `TYPESET_CLOUD_DIR` (where versions come down), `TYPESET_PAGES_DELAY`, and
+    `Typeset --cloud --email <e> --password <p> [--pages <file>] [--save-session]` runs one pass with no window
+    (`CloudHeadless.swift`).
   - A subhead is a body paragraph that is bold from end to end (`Markup.isSubhead`): the editor, the composer and
     the InDesign export set it flush left.
   - Sync (`Store+Sync.swift`): the table of stories by parts, what's ticked (`syncParts`), the live check and the

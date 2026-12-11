@@ -227,7 +227,7 @@ struct CanvasStatusBar: View {
         let room = store.fits.values.reduce(0.0) { $0 + $1.spare }
         let hard = store.fits.values.filter { abs($0.level) > Fit.comfortable + 0.001 && $0.overset == 0 }.count
         let locked = store.issue.layout?.pages.filter(\.locked).count ?? 0
-        HStack(spacing: 14) {
+        BottomBar { HStack(spacing: 14) {
             Text("\(pages.count) pages").contentTransition(.numericText())
             if locked > 0 {
                 Label(locked == pages.count ? "all locked" : "\(locked) locked", systemImage: "lock.fill").foregroundStyle(.secondary)
@@ -273,8 +273,7 @@ struct CanvasStatusBar: View {
         .animation(.snappy, value: "\(pages.count)|\(locked)|\(overset)|\(blank)|\(online)|\(hard)|\(empty >= 0.05)")
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
-        .background(Theme.raised)
-        .overlay(alignment: .top) { Divider() }
+        }
     }
 
     private func problem(_ title: String, _ symbol: String, _ color: Color, _ has: @escaping (ComposedPage) -> Bool) -> some View {

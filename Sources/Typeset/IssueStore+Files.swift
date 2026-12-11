@@ -125,6 +125,7 @@ extension IssueStore {
         document = d
         persistDocument()
         guard let url else { return }
+        if !template { KnownFiles.note(url); CloudSync.shared.noteSaved() }
         Library.shared.note(url, kind: template ? .template : .issue, thumbnail: pageOneThumbnail())
         // the system's recent list is the user's real one; a test run leaves it alone
         if ProcessInfo.processInfo.environment["GALLEY_DATA_DIR"] == nil {
@@ -159,6 +160,7 @@ extension IssueStore {
                 self.document.isEdited = self.currentDigest() != digest
                 self.persistDocument()
                 IssueShelf.shared.refresh(also: url)
+                CloudSync.shared.noteSaved()
             }
         }
     }

@@ -28,7 +28,7 @@ struct ContentView: View {
         .toolbar(Splash.shared.showing ? .hidden : .visible, for: .windowToolbar)
         .toolbarBackground(Theme.ground, for: .windowToolbar)          // the bar across the top is black, as the window is
         .toolbarBackground(.visible, for: .windowToolbar)
-        .onAppear { store.undoManager = undoManager }           // undo works on every step, not only Compose
+        .onAppear { store.undoManager = undoManager; CloudSync.shared.begin(store: store) }           // undo works on every step, not only Compose
         .onChange(of: undoManager) { _, u in store.undoManager = u }
         .navigationTitle(store.documentTitle)
         .background(DocumentWindowState(url: store.fileURL, edited: store.isEdited, bare: Splash.shared.showing))
@@ -291,7 +291,7 @@ struct StoriesView: View {
         .id(store.layoutResets)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // one bar the width of the window: the issue's counts at its ends, the open story's in the middle
-            ZStack {
+            BottomBar { ZStack {
                 HStack {
                     Text("\(store.issue.articles.count) stories")
                     Spacer()
@@ -306,9 +306,7 @@ struct StoriesView: View {
             .foregroundStyle(.secondary)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
-            .background(Theme.raised)
-            .overlay(alignment: .top) { Hairline() }
-        }
+            } }
     }
 }
 

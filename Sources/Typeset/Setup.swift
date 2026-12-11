@@ -15,6 +15,8 @@ struct PaperSettings: Codable, Equatable {
     /// As typed ("poly.rpi.edu" or "https://poly.rpi.edu/"); `Paper.host` is the bare host.
     var website = ""
     var staff: [StaffMember] = []
+    /// Where this paper's issues sync ("https://poly.rpi.edu/typeset"); empty means Cloud Sync is off.
+    var syncServer = ""
 
     init() {}
     init(from decoder: Decoder) throws {
@@ -22,6 +24,7 @@ struct PaperSettings: Codable, Equatable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         website = try c.decodeIfPresent(String.self, forKey: .website) ?? ""
         staff = try c.decodeIfPresent([StaffMember].self, forKey: .staff) ?? []
+        syncServer = try c.decodeIfPresent(String.self, forKey: .syncServer) ?? ""
     }
 }
 
@@ -57,6 +60,7 @@ enum Paper {
                 if s.name.isEmpty { s.name = b.name }
                 if s.website.isEmpty { s.website = b.website }
                 if s.staff.isEmpty { s.staff = b.staff }
+                if s.syncServer.isEmpty { s.syncServer = b.syncServer }
             }
             return s
         }
@@ -291,6 +295,8 @@ struct SetupView: View {
                     fontsSection
                     Divider()
                     paperSection
+                    Divider()
+                    CloudSettings(number: 3)
                 }
                 .padding(28)
                 .frame(maxWidth: .infinity, alignment: .leading)

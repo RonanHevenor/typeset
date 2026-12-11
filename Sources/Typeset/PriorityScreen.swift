@@ -140,7 +140,7 @@ struct PriorityScreen: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 14) {
+        BottomBar { HStack(spacing: 14) {
             let count = store.placements.values.filter { $0 != .skipped }.count
             Text("\(count) stories · \(store.totalWords.formatted()) words")
                 .foregroundStyle(.secondary)
@@ -150,8 +150,7 @@ struct PriorityScreen: View {
         .font(.callout)
         .padding(.horizontal, 24)
         .padding(.vertical, 12)
-        .background(Theme.raised)
-        .overlay(alignment: .top) { Hairline() }
+        }
     }
 
     private func move(_ id: Article.ID, by delta: Int) {

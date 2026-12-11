@@ -14,6 +14,9 @@ if CommandLine.arguments.contains("--fetch") {
     // reads, see PolyWebHeadless.swift
     exit(PolyWeb.headless(Array(CommandLine.arguments.dropFirst())))
 }
+if CommandLine.arguments.contains("--cloud") {
+    exit(CloudHeadless.run(Array(CommandLine.arguments.dropFirst())))
+}
 if CommandLine.arguments.contains("--render") || CommandLine.arguments.contains("--make-components") {
     exit(Headless.run(Array(CommandLine.arguments.dropFirst())))
 }

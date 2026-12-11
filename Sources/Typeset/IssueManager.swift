@@ -28,6 +28,19 @@ final class IssueShelf {
     private(set) var scanning = false
     @ObservationIgnored private var known: [String: FoundIssue] = [:]
     @ObservationIgnored private var again: URL??
+    @ObservationIgnored private var scanned = false
+    @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    /// Every issue file this Mac knows of, for Cloud Sync. The folders are searched once; after that it's the
+    /// list as the app keeps it (it looks again when a file is saved and when the app comes forward).
+    @MainActor
+    func everyPath() async -> [String] {
+        if !scanned {
+            if !scanning { refresh(also: nil) }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+        return issues.flatMap { $0.map(\.path) }
+    }
 
     /// Where to look. `TYPESET_ISSUE_DIRS` (paths joined by colons) points a test run somewhere else.
     static var folders: [URL] {
@@ -65,6 +78,8 @@ final class IssueShelf {
                 }
             }
             if let extra, fm.fileExists(atPath: extra.path) { consider(extra) }
+            // and everywhere else an issue has been saved or opened from
+            for path in KnownFiles.all where fm.fileExists(atPath: path) { consider(URL(fileURLWithPath: path)) }
             DispatchQueue.main.async { self.take(found) }
         }
     }
@@ -76,6 +91,9 @@ final class IssueShelf {
             .sorted { ($0[0].date, $0[0].modified) > ($1[0].date, $1[0].modified) }
         if sorted != issues { issues = sorted }
         scanning = false
+        scanned = true
+        waiting.forEach { $0.resume() }
+        waiting = []
         if let extra = again { again = nil; refresh(also: extra) }
     }
 
@@ -162,6 +180,7 @@ struct IssueManager: View {
                         }
                     }
                 }
+                CloudVersions()
             }
             .padding(.horizontal, 8)
             .padding(.bottom, 10)
