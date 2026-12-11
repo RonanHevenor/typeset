@@ -136,7 +136,7 @@ struct InPlaceBar: View {
             .padding(.horizontal, 12)
         }
         .environment(edit.editor)
-        .background(.bar)
+        .background(Theme.raised)
         .overlay(alignment: .bottom) { Divider() }
     }
 }

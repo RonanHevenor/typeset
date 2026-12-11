@@ -20,7 +20,7 @@ struct ComponentEditorView: View {
                         .frame(width: HouseStyle.page.width * editor.zoom + 2 * ComponentEditor.pad,
                                height: HouseStyle.page.height * editor.zoom + 2 * ComponentEditor.pad)
                 }
-                .background(Color(nsColor: .underPageBackgroundColor))
+                .background(Theme.ground)
             }
             Divider()
             EditorInspector { EmptyView() }

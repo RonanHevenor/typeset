@@ -9,15 +9,19 @@ enum Theme {
     static let bylineRed = Color(red: 0.8528, green: 0.2622, blue: 0.1580)
     static let rule = Color.primary.opacity(0.14)
 
-    // The app's own colours (not the paper's): the rainbow from the app icon, left to right
-    // (`tools/make_resources.py icon`). Red in the app's chrome means a status or a problem, nothing else.
-    static let rainbowColors: [Color] = EmptyFrameArt.rainbow.map { Color(nsColor: $0) }
-    static let rainbow = LinearGradient(colors: rainbowColors, startPoint: .leading, endPoint: .trailing)
-    /// One colour standing for the rainbow, for the few system controls that take only a solid tint
-    /// (the sidebar's selected row, focus rings): the rainbow's blue.
-    static let brandSolid = rainbowColors[4]
+    // The app's own colours (not the paper's): white on black, always (Brand.swift; the app is dark whatever the
+    // Mac is set to). `ink` is the white, `ground` the black the windows are, `raised` the near-black of what sits
+    // on it (a sidebar, a bar), and `onInk` what's set on a solid white tile. Red in the app's chrome means a
+    // problem, nothing else.
+    static let ink = Color.white
+    static let onInk = Color.black
+    static let ground = Color.black
+    static let raised = Color(white: 0.075)
+    /// A solid tint for the system controls that take one (the sidebar's selected row, focus rings): a grey, so
+    /// nothing in the chrome is coloured unless the colour means something.
+    static let brandSolid = Color(nsColor: .systemGray)
 
-    /// The app's name as its icon sets it: SF Pro at weight 900, the letters a left-to-right rainbow.
+    /// The app's name as it's set beside the delta: SF Pro at weight 900.
     static func wordmark(_ size: CGFloat) -> Font { .system(size: size, weight: .black) }
 
     static let bodySize: CGFloat = 15.5

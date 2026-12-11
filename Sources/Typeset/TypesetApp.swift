@@ -4,6 +4,11 @@ import AppKit
 
 /// Files opened from the Finder (a .typeset issue double-clicked) before or after the window is up.
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// White on black, whatever the Mac is set to: every window, panel and menu of the app is dark.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+    }
+
     var open: ((URL) -> Void)? { didSet { if let open { pending.forEach(open); pending = [] } } }
     private var pending: [URL] = []
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -62,9 +67,9 @@ struct TypesetApp: App {
                     Button("Add Article from Link…") { store.addFromLinkPrompt() }
                         .keyboardShortcut("l")
                         .disabled(store.webWork != nil)
-                    Button("Update Stories from Website") { store.updateFromWebsite() }
+                    Button("Sync Stories with Website") { store.updateFromWebsite() }
                         .keyboardShortcut("u", modifiers: [.command, .shift])
-                        .disabled(store.webWork != nil || store.issue.articles.isEmpty)
+                        .disabled(store.syncing || store.issue.articles.isEmpty)
                 }
             }
             CommandGroup(replacing: .importExport) {
@@ -72,7 +77,7 @@ struct TypesetApp: App {
             }
             TextFormattingCommands()
             CommandMenu("Issue") {
-                Button(store.issue.stage == .priority ? "Generate Paper" : "Done Adding Stories") { store.advance() }
+                Button(store.issue.stage == .priority ? "Edit Stories" : "Compose Paper") { store.advance() }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(store.issue.stage == .pages)
                 Button("Shuffle Paper") { store.generate() }

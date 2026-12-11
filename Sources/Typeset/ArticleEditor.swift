@@ -62,10 +62,8 @@ struct ArticleEditor: View {
 // MARK: - Pieces
 
 struct PaperBackground: View {
-    @Environment(\.colorScheme) private var scheme
     var body: some View {
-        (scheme == .dark ? Color(white: 0.11) : Color(red: 0.992, green: 0.988, blue: 0.980))
-            .ignoresSafeArea()
+        Theme.ground.ignoresSafeArea()
     }
 }
 
@@ -84,7 +82,7 @@ struct DeskChip: View {
             }
             .pickerStyle(.inline)
         } label: {
-            RainbowChip {
+            Chip {
                 HStack(spacing: 5) {
                     Text(desk.rawValue.uppercased())
                         .font(.system(size: 11, weight: .bold))
@@ -180,15 +178,15 @@ struct PhotosSection: View {
                 Text("Add Photos")
                     .font(.system(size: 13, weight: .medium))
             }
-            .foregroundStyle(targeted ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(.secondary))
+            .foregroundStyle(targeted ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(.secondary))
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .background {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(targeted ? AnyShapeStyle(Theme.rainbow.opacity(0.08)) : AnyShapeStyle(Color.primary.opacity(0.025)))
+                    .fill(targeted ? AnyShapeStyle(Theme.ink.opacity(0.08)) : AnyShapeStyle(Color.primary.opacity(0.025)))
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .strokeBorder(style: StrokeStyle(lineWidth: 1.2, dash: [5, 5]))
-                    .foregroundStyle(targeted ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(Color.primary.opacity(0.18)))
+                    .foregroundStyle(targeted ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(Color.primary.opacity(0.18)))
             }
             .contentShape(Rectangle())
         }
@@ -347,7 +345,7 @@ struct StatsBar: View {
         .lineLimit(1)
         .foregroundStyle(.secondary)
         .padding(.vertical, 8)
-        .background(.bar)
+        .background(Theme.raised)
         .overlay(alignment: .top) { Divider() }
     }
 }

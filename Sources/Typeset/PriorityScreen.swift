@@ -1,47 +1,116 @@
 import SwiftUI
 
-/// Step two: drag the stories into order of importance. The order decides the front page and the run of the paper.
+/// Step one: the stories, checked against the website and dragged into order of importance. A table: a story to
+/// a row, a part of it (headline, byline, text, photos…) to a column, a box to tick where the two meet. Sync takes
+/// the ticked parts from the website. Stories come in here too: from the clipboard, from the year of website
+/// stories kept on this Mac, or new.
 struct PriorityScreen: View {
     @Environment(IssueStore.self) private var store
     @State private var selection: Set<Article.ID> = []
 
+    enum Col {
+        static let tick: CGFloat = 30, rank: CGFloat = 40, part: CGFloat = 68, status: CGFloat = 132, badge: CGFloat = 112
+        static let rowInsets = EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
+    }
+
     var body: some View {
-        let placements = store.placements
-        List(selection: $selection) {
-            ForEach(Array(store.issue.articles.enumerated()), id: \.element.id) { i, a in
-                PriorityRow(rank: i + 1, article: a, placement: placements[a.id] ?? .inside)
-                    .tag(a.id)
-                    .contextMenu {
-                        Button("Move to Top") { move(a.id, to: 0) }
-                        Button("Move Up") { move(a.id, by: -1) }.disabled(i == 0)
-                        Button("Move Down") { move(a.id, by: 1) }.disabled(i == store.issue.articles.count - 1)
-                        Button("Move to Bottom") { move(a.id, to: store.issue.articles.count - 1) }
-                    }
+        VStack(spacing: 0) {
+            header
+            AddStoriesBar()
+            if store.issue.articles.isEmpty {
+                ContentUnavailableView { Label("No Stories Yet", systemImage: "newspaper") }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                table
             }
-            .onMove { from, to in
-                withAnimation(.snappy) { store.issue.articles.move(fromOffsets: from, toOffset: to) }
-                store.scheduleSave()
+        }
+        .background(Theme.ground)
+        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+        .onAppear {
+            store.readClipboard()
+            Task { await WebIndex.shared.refresh() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            withAnimation(.snappy) { store.readClipboard() }
+        }
+    }
+
+    private var table: some View {
+        let placements = store.placements
+        return List(selection: $selection) {
+            Section {
+                ForEach(Array(store.issue.articles.enumerated()), id: \.element.id) { i, a in
+                    SyncRow(rank: i + 1, article: a, placement: placements[a.id] ?? .inside)
+                        .tag(a.id)
+                        .listRowInsets(Col.rowInsets)
+                        .contextMenu { rowMenu(a, at: i) }
+                }
+                .onMove { from, to in
+                    withAnimation(.snappy) { store.issue.articles.move(fromOffsets: from, toOffset: to) }
+                    store.scheduleSave()
+                }
+            } header: {
+                SyncColumnHeader().listRowInsets(Col.rowInsets)
             }
         }
         .listStyle(.inset)
         .alternatingRowBackgrounds(.disabled)
         .scrollContentBackground(.hidden)
-        .frame(maxWidth: 880)
+        .animation(.snappy, value: store.issue.articles.map(\.id))
+        .frame(maxWidth: 1180)
         .frame(maxWidth: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .safeAreaInset(edge: .top, spacing: 0) { header }
-        .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+    }
+
+    @ViewBuilder private func rowMenu(_ a: Article, at i: Int) -> some View {
+        if PolyWeb.enabled {
+            Button("Sync This Story") { store.syncStory(a.id) }.disabled(store.sync[a.id]?.isBusy == true)
+            Button("Check Against Website") { Task { await store.check(a.id) } }.disabled(store.sync[a.id]?.isBusy == true)
+            if let url = URL(string: a.source), !a.source.isEmpty { Button("Open on Website") { NSWorkspace.shared.open(url) } }
+            Button(a.source.isEmpty ? "Link to a Story on the Website…" : "Change Its Link…") { store.linkStoryPrompt(a.id) }
+            Divider()
+        }
+        Button("Edit Story") { store.editStory(a.id) }
+        Divider()
+        Button("Move to Top") { move(a.id, to: 0) }
+        Button("Move Up") { move(a.id, by: -1) }.disabled(i == 0)
+        Button("Move Down") { move(a.id, by: 1) }.disabled(i == store.issue.articles.count - 1)
+        Button("Move to Bottom") { move(a.id, to: store.issue.articles.count - 1) }
+        Divider()
+        Button("Delete", role: .destructive) { withAnimation(.snappy) { store.delete(a.id) } }
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Order of Importance")
+        let c = store.syncCounts
+        return HStack(alignment: .firstTextBaseline, spacing: 14) {
+            Text("Sync & Priority")
                 .font(.system(size: 26, weight: .bold))
+            Spacer()
+            // the run as it goes, then what it found
+            Group {
+                if store.syncing {
+                    HStack(spacing: 7) {
+                        ProgressView(value: Double(c.done), total: Double(max(1, c.total))).frame(width: 120)
+                        Text("\(c.done) of \(c.total)").monospacedDigit().contentTransition(.numericText())
+                    }
+                    .foregroundStyle(.secondary)
+                    .transition(.opacity.combined(with: .move(edge: .trailing)))
+                } else if c.done > 0 {
+                    HStack(spacing: 12) {
+                        if c.differ > 0 { Label("\(c.differ) differ", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.orange) }
+                        if c.missing > 0 { Label("\(c.missing) not found", systemImage: "questionmark.circle").foregroundStyle(.secondary) }
+                        if c.differ == 0, c.missing == 0 { Label("All up to date", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .trailing)))
+                }
+            }
+            .animation(.snappy, value: store.syncing)
+            .animation(.snappy, value: c.done)
         }
-        .frame(maxWidth: 860, alignment: .leading)
+        .font(.callout)
+        .frame(maxWidth: 1160, alignment: .leading)
         .padding(.horizontal, 28)
-        .padding(.top, 26)
-        .padding(.bottom, 14)
+        .padding(.top, 24)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity)
     }
 
@@ -50,19 +119,13 @@ struct PriorityScreen: View {
             let count = store.placements.values.filter { $0 != .skipped }.count
             Text("\(count) stories · \(store.totalWords.formatted()) words")
                 .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
             Spacer()
-            Button("Back to Stories") { store.go(to: .stories) }
-            Button { store.advance() } label: {
-                Label("Generate Paper", systemImage: "newspaper")
-            }
-            .prominent()
-            .controlSize(.large)
-            .keyboardShortcut(.return, modifiers: .command)
         }
         .font(.callout)
         .padding(.horizontal, 24)
         .padding(.vertical, 12)
-        .background(.bar)
+        .background(Theme.raised)
         .overlay(alignment: .top) { Divider() }
     }
 
@@ -82,70 +145,362 @@ struct PriorityScreen: View {
     }
 }
 
-struct PriorityRow: View {
+/// A box to tick: on, off, or (for a row or column of boxes that don't agree) in between.
+struct TickBox: View {
+    let state: Bool?
+    var size: CGFloat = 16
+    let action: (Bool) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+        Button { withAnimation(.snappy(duration: 0.18)) { action(state != true) } } label: {
+            ZStack {
+                shape.fill(state == false ? Color.clear : Theme.ink)
+                shape.strokeBorder(Color.primary.opacity(state == false ? (hovering ? 0.7 : 0.35) : 0), lineWidth: 1.2)
+                Image(systemName: state == nil ? "minus" : "checkmark")
+                    .font(.system(size: size * 0.62, weight: .heavy))
+                    .foregroundStyle(Theme.onInk)
+                    .scaleEffect(state == false ? 0.3 : 1)
+                    .opacity(state == false ? 0 : 1)
+            }
+            .frame(width: size, height: size)
+            .contentShape(Rectangle().inset(by: -5))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityAddTraits(state == true ? .isSelected : [])
+    }
+}
+
+/// The table's column titles, each with the box that ticks its whole column; the first box ticks everything.
+struct SyncColumnHeader: View {
     @Environment(IssueStore.self) private var store
+    typealias Col = PriorityScreen.Col
+
+    var body: some View {
+        HStack(spacing: 0) {
+            TickBox(state: store.allTicks()) { store.setSyncAll($0) }
+                .frame(width: Col.tick, alignment: .leading)
+                .help("Every part of every story")
+            Text("Story").frame(maxWidth: .infinity, alignment: .leading).padding(.leading, Col.rank)
+            ForEach(SyncPart.allCases) { part in
+                VStack(spacing: 5) {
+                    Text(part.title)
+                    TickBox(state: store.columnTicks(part)) { store.setSync($0, part: part) }
+                }
+                .frame(width: Col.part)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(part.title), every story")
+            }
+            Text("Website").frame(width: Col.status, alignment: .leading).padding(.leading, 10)
+            Text("Runs").frame(width: Col.badge, alignment: .trailing)
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(.secondary)
+        .padding(.vertical, 6)
+        .padding(.horizontal, 8)                               // a header sits that much wider than the rows under it
+    }
+}
+
+/// One story: the box for its whole row, its rank and headline, a box for each part, and where it stands.
+struct SyncRow: View {
+    @Environment(IssueStore.self) private var store
+    typealias Col = PriorityScreen.Col
     let rank: Int
     let article: Article
     let placement: IssueStore.Placement
 
     var body: some View {
-        HStack(spacing: 16) {
+        let state = store.sync[article.id]
+        HStack(spacing: 0) {
+            TickBox(state: store.rowTicks(article.id)) { store.setSync($0, story: article.id) }
+                .frame(width: Col.tick, alignment: .leading)
             Text("\(rank)")
-                .font(Theme.headline(28))
+                .font(Theme.headline(24))
                 .monospacedDigit()
-                .foregroundStyle(placement == .frontLead || placement == .front ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(.secondary))
-                .frame(width: 42, alignment: .trailing)
-            VStack(alignment: .leading, spacing: 4) {
+                .foregroundStyle(placement == .frontLead || placement == .front ? .primary : .secondary)
+                .frame(width: Col.rank - 10, alignment: .trailing)
+                .padding(.trailing, 10)
+                .contentTransition(.numericText())
+            VStack(alignment: .leading, spacing: 3) {
                 Text(article.plainHeadline.isEmpty ? "Untitled story" : article.plainHeadline)
-                    .font(Theme.headline(18))
+                    .font(Theme.headline(17))
                     .foregroundStyle(placement == .skipped ? .secondary : .primary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(2)
                 HStack(spacing: 6) {
                     Image(systemName: article.desk.symbol)
                     Text(article.desk.rawValue)
                     Text("·")
                     Text(article.author.isEmpty ? "No byline" : Markup.plain(article.author))
                     Text("·")
-                    Text("\(article.wordCount) words")
+                    Text("\(article.wordCount) words").contentTransition(.numericText())
+                    if !article.photos.isEmpty {
+                        Text("·")
+                        Image(systemName: "photo")
+                        Text("\(article.photos.count)").contentTransition(.numericText())
+                    }
                 }
-                .font(.callout)
+                .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
             }
-            Spacer(minLength: 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(SyncPart.allCases) { part in
+                SyncCell(on: store.syncs(article.id, part), differs: state?.differs[part], applied: state?.applied.contains(part) ?? false,
+                         found: { if case .found = state { true } else { false } }()) { store.setSync($0, article.id, part) }
+                    .frame(width: Col.part)
+            }
+            SyncStatus(state: state)
+                .frame(width: Col.status, alignment: .leading)
+                .padding(.leading, 10)
             PlacementBadge(placement: placement)
-            thumbnail
+                .frame(width: Col.badge, alignment: .trailing)
         }
-        .padding(.vertical, 9)
-        .padding(.horizontal, 4)
+        .padding(.vertical, 8)
+        .animation(.snappy, value: state?.differs.count)
+    }
+}
+
+/// Where a story and one of its parts meet: the box, and under it what the website has there once it's been
+/// looked up ("+42 words" in orange where it differs, a green tick where it was just taken).
+struct SyncCell: View {
+    let on: Bool
+    let differs: String?
+    let applied: Bool
+    let found: Bool
+    let action: (Bool) -> Void
+
+    var body: some View {
+        VStack(spacing: 3) {
+            TickBox(state: on, action: action)
+            Group {
+                if applied {
+                    Label("synced", systemImage: "checkmark").labelStyle(.titleOnly).foregroundStyle(.green)
+                } else if let differs {
+                    Text(differs).foregroundStyle(.orange)
+                } else if found {
+                    Text("same").foregroundStyle(.tertiary)
+                } else {
+                    Text(" ")
+                }
+            }
+            .font(.system(size: 9.5, weight: .medium))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .transition(.opacity.combined(with: .scale(scale: 0.8)))
+        }
+    }
+}
+
+/// Where a story stands against the website.
+struct SyncStatus: View {
+    let state: SyncState?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch state {
+            case nil:
+                EmptyView()
+            case .waiting:
+                Image(systemName: "circle.dotted").foregroundStyle(.tertiary)
+            case .checking:
+                ProgressView().controlSize(.small)
+                Text("Looking it up").foregroundStyle(.secondary)
+            case .updating:
+                ProgressView().controlSize(.small)
+                Text("Syncing").foregroundStyle(.secondary)
+            case .missing:
+                Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
+                Text("Not found").foregroundStyle(.secondary)
+            case .failed(let why):
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                Text("Couldn't check").foregroundStyle(.red).help(why)
+            case .found(_, let differs, let applied, let note):
+                if let note {
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+                    Text("Synced, short").foregroundStyle(.orange).help(note)
+                } else if !applied.isEmpty {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text(differs.isEmpty ? "Synced" : "Synced, \(differs.count) left").foregroundStyle(.secondary)
+                } else if differs.isEmpty {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text("Up to date").foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.orange)
+                    Text(differs.count == 1 ? "1 part differs" : "\(differs.count) parts differ").foregroundStyle(.orange)
+                }
+            }
+        }
+        .font(.callout)
+        .lineLimit(1)
+        .transition(.opacity)
+        .id(label)
     }
 
-    @ViewBuilder private var thumbnail: some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-        Group {
-            if let p = article.photos.first, let img = store.composer.image(p.path) {
-                Image(nsImage: img).resizable().aspectRatio(contentMode: .fill)
+    /// A word for the state, so a change of state is a change of view (and fades).
+    private var label: String {
+        switch state {
+        case nil: "none"; case .waiting: "waiting"; case .checking: "checking"; case .updating: "updating"
+        case .missing: "missing"; case .failed: "failed"
+        case .found(_, let d, let a, let n): "found\(d.count)\(a.count)\(n == nil)"
+        }
+    }
+}
+
+/// Where stories come into the issue: whatever story or link is on the clipboard, the year of website stories
+/// (searched as you type, the headline first), a paste, or a blank one.
+struct AddStoriesBar: View {
+    @Environment(IssueStore.self) private var store
+    @State private var query = ""
+    @FocusState private var searching: Bool
+    private var index: WebIndex { WebIndex.shared }
+
+    var body: some View {
+        let results = query.trimmed.isEmpty ? [] : index.search(query, limit: 8)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                if PolyWeb.enabled { searchField }
+                Button { withAnimation(.snappy) { store.pasteArticle() } } label: {
+                    Label("Paste Article", systemImage: "doc.on.clipboard")
+                }
+                .help("Paste a story copied from Google Docs (⇧⌘V)")
+                Button { store.newArticle() } label: { Label("New Article", systemImage: "square.and.pencil") }
+                if let work = store.webWork {
+                    HStack(spacing: 6) { ProgressView().controlSize(.small); Text(work).foregroundStyle(.secondary) }
+                        .transition(.opacity)
+                }
+            }
+            if let find = store.clipboard { ClipboardCard(find: find).transition(.move(edge: .top).combined(with: .opacity)) }
+            if !results.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(results) { e in
+                        WebResultRow(entry: e) { query = ""; searching = false }
+                        if e.id != results.last?.id { Divider().padding(.leading, 12) }
+                    }
+                }
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+                .transition(.move(edge: .top).combined(with: .opacity))
+            } else if !query.trimmed.isEmpty, !index.loading {
+                Text("No story on the website fits “\(query.trimmed)”")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.snappy, value: results.map(\.id))
+        .animation(.snappy, value: store.clipboard == nil)
+        .frame(maxWidth: 1160, alignment: .leading)
+        .padding(.horizontal, 28)
+        .padding(.bottom, 12)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search the website’s stories", text: $query)
+                .textFieldStyle(.plain)
+                .focused($searching)
+                .onSubmit {
+                    if let first = index.search(query, limit: 1).first, !query.trimmed.isEmpty {
+                        store.addFromLink(first.page.absoluteString); query = ""
+                    }
+                }
+            if index.loading {
+                ProgressView().controlSize(.small)
+            } else if !query.isEmpty {
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Clear Search")
             } else {
-                Image(systemName: "text.alignleft")
-                    .font(.system(size: 15))
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.quaternary.opacity(0.5))
+                Text("\(index.entries.count)").monospacedDigit().foregroundStyle(.tertiary).contentTransition(.numericText())
+                    .help(index.problem ?? index.updated.map { "The last year of stories, read \($0.formatted(.relative(presentation: .named)))" } ?? "")
+                Button { Task { await index.refresh(force: true) } } label: { Image(systemName: "arrow.clockwise") }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel("Read the Website’s Stories Again")
             }
         }
-        .frame(width: 66, height: 46)
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(.separator, lineWidth: 0.5))
-        .overlay(alignment: .bottomTrailing) {
-            if article.photos.count > 1 {
-                Text("\(article.photos.count)")
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(.black.opacity(0.55), in: Capsule())
-                    .foregroundStyle(.white)
-                    .padding(3)
+        .font(.callout)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(searching ? 0.5 : 0), lineWidth: 1))
+        .frame(maxWidth: 460)
+        .animation(.snappy(duration: 0.15), value: searching)
+    }
+}
+
+/// One story from the website in the search results.
+struct WebResultRow: View {
+    @Environment(IssueStore.self) private var store
+    let entry: WebEntry
+    let added: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let here = store.issue.articles.contains { PolyWeb.slug(in: $0.source) == entry.slug }
+        Button {
+            guard !here else { return }
+            store.addFromLink(entry.page.absoluteString)
+            added()
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.title).font(Theme.headline(15)).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(entry.section.capitalized)
+                        if !entry.kicker.isEmpty { Text("·"); Text(entry.kicker) }
+                        if let d = entry.date { Text("·"); Text(d.formatted(date: .abbreviated, time: .omitted)) }
+                        Text("·"); Text("\(entry.words) words")
+                    }
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if here {
+                    Label("In the issue", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "plus.circle.fill").font(.title3).opacity(hovering ? 1 : 0.35)
+                }
             }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(Color.primary.opacity(hovering && !here ? 0.06 : 0))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.snappy(duration: 0.12), value: hovering)
+    }
+}
+
+/// The story or link that's on the clipboard, ready to come in.
+struct ClipboardCard: View {
+    @Environment(IssueStore.self) private var store
+    let find: ClipboardFind
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "doc.on.clipboard.fill").font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                switch find {
+                case .story(let a):
+                    Text(a.plainHeadline).font(Theme.headline(15)).lineLimit(1)
+                    Text("On the clipboard · \(a.desk.rawValue) · \(a.author.isEmpty ? "No byline" : Markup.plain(a.author)) · \(a.wordCount) words")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                case .link(let link):
+                    Text(link).font(.callout).lineLimit(1).truncationMode(.middle)
+                    Text("On the clipboard · a story on the website").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            Button("Add to the Issue") { withAnimation(.snappy) { store.addFromClipboard() } }
+                .prominent()
+                .keyboardShortcut(.defaultAction)
+            Button { withAnimation(.snappy) { store.clipboard = nil } } label: { Image(systemName: "xmark") }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .accessibilityLabel("Dismiss")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
     }
 }
 
@@ -166,10 +521,10 @@ struct PlacementBadge: View {
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
-            .foregroundStyle(front ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(Color.secondary))
+            .foregroundStyle(front ? AnyShapeStyle(Theme.onInk) : AnyShapeStyle(Color.secondary))
             .background {
-                // the front page's stories: the app icon's look, a black tile with rainbow letters
-                if filled { Capsule().fill(Color.black.opacity(placement == .frontLead ? 0.92 : 0.78)) }
+                // the front page's stories: a solid tile, the lead's the stronger
+                if filled { Capsule().fill(Theme.ink.opacity(placement == .frontLead ? 1 : 0.7)) }
                 else { Capsule().strokeBorder(Color.secondary.opacity(0.35), lineWidth: 1) }
             }
             .fixedSize()

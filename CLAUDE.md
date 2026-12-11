@@ -50,6 +50,12 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
   - Locked pages (`PageLayout.locked`): `LayoutGenerator.run(keeping:)` keeps them, every block of their stories
     (`IssueLayout.pinnedStories`) and placed ads, and plans the rest around them; `IssueStore.edit` refuses any
     change that reaches a locked page. `SelfTest+lock.swift` checks both.
+  - The three steps (`Stage`, Layout.swift): Sync & Priority (`.priority`, PriorityScreen.swift), Edit
+    (`.stories`), Compose (`.pages`). The raw values are what issue files hold; `Stage.allCases` is the order shown.
+  - Sync (`Store+Sync.swift`): the table of stories by parts, what's ticked (`syncParts`), the live check and the
+    sync. `WebIndex.swift`: the last year of the website's stories kept on the Mac, and its fuzzy search.
+  - The look (`Brand.swift`, `Theme.ink` / `onInk` / `ground` / `raised`): white on black, always dark. Colour in
+    the chrome only where it means something (red a problem, orange pending or differing, green done).
   - `SidebarSplit` (ContentView.swift): the window's sidebar. It is the app's own, not `NavigationSplitView`,
     whose one remembered width for every step is how the sidebar used to get lost. Don't put it back.
   - `SelfTest*.swift`: the `--selftest` checks.

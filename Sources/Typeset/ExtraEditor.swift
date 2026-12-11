@@ -51,9 +51,9 @@ struct ExtraEditor: View {
                 Image(systemName: "chevron.down").font(.caption2.weight(.bold))
             }
             .font(.caption.weight(.bold))
-            .foregroundStyle(Theme.rainbow)
+            .foregroundStyle(Theme.ink)
             .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Capsule().fill(Theme.rainbow.opacity(0.12)))
+            .background(Capsule().fill(Theme.ink.opacity(0.12)))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

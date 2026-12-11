@@ -146,6 +146,7 @@ final class IssueStore {
         a.desk = desk ?? currentDesk
         issue.articles.append(a)
         selection = a.id
+        if issue.stage == .priority, !isEditingTemplate { issue.stage = .stories }      // a new story is written in Edit
         scheduleSave()
     }
 
@@ -188,7 +189,7 @@ final class IssueStore {
         guard let slug = PolyWeb.slug(in: link) else { tell("Couldn't add that story", PolyWeb.Failure.notThePoly); return }
         if let there = issue.articles.first(where: { PolyWeb.slug(in: $0.source) == slug }) {
             selection = there.id
-            tell("That story is already in the issue", "Use Update from Website to bring it up to date.")
+            tell("That story is already in the issue", "Sync brings it up to date.")
             return
         }
         webWork = "Reading the story…"
@@ -217,69 +218,24 @@ final class IssueStore {
         }
     }
 
-    /// Reads every story in the issue from the website again: the copy and byline are replaced with the site's,
-    /// photos the site has and the story doesn't are downloaded, and captions and credits are brought up to date.
-    /// Headlines, desks, pull quotes and the layout stay as they are. A story without a link is found by its headline.
-    func updateFromWebsite() {
-        guard webWork == nil, !issue.articles.isEmpty else { NSSound.beep(); return }
-        let alert = NSAlert()
-        alert.messageText = "Update \(issue.articles.count) stories from poly.rpi.edu?"
-        alert.informativeText = "Each story's text and byline are replaced with the website's, and its photos are downloaded. Headlines and the layout stay as they are. Edit › Undo puts the stories back."
-        alert.addButton(withTitle: "Update")
-        alert.addButton(withTitle: "Cancel")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+    /// Where each story stands against the website, since the last check (Store+Sync.swift). Not saved.
+    var sync: [Article.ID: SyncState] = [:]
+    var syncing = false
+    @ObservationIgnored var syncTask: Task<Void, Never>?
+    /// The parts of each story ticked for syncing; a story not in here has the usual ones (`SyncPart.usual`).
+    var syncParts: [Article.ID: Set<SyncPart>] = [:]
+    /// A story or a link found on the clipboard, offered on the Sync & Priority step.
+    var clipboard: ClipboardFind?
+    @ObservationIgnored var clipboardSeen = -1
 
-        let before = issue.articles
-        webWork = "Checking the website…"
-        Task { @MainActor in
-            defer { webWork = nil }
-            var changed: [String] = [], same = 0, newPhotos = 0, missing: [String] = [], short: [String] = []
-            for (n, a) in before.enumerated() {
-                webWork = "Checking story \(n + 1) of \(before.count)…"
-                var slug = PolyWeb.slug(in: a.source)
-                if slug == nil { slug = try? await PolyWeb.slug(forHeadline: a.headline) }
-                guard let slug, let story = try? await PolyWeb.story(slug: slug) else {
-                    missing.append(a.plainHeadline.isEmpty ? "Untitled" : a.plainHeadline); continue
-                }
-                let pictures = await PolyWeb.pictures(story.photos, into: Self.mediaDir, keeping: a.photos)
-                let photos = pictures.photos
-                if let line = PolyWeb.shortfall(story, missed: pictures.missed) {
-                    short.append((a.plainHeadline.isEmpty ? "Untitled" : a.plainHeadline) + ": " + line)
-                }
-                guard let i = issue.articles.firstIndex(where: { $0.id == a.id }) else { continue }   // deleted meanwhile
-                var b = issue.articles[i]
-                if !story.body.isEmpty { b.body = story.body }
-                if !story.author.isEmpty { b.author = story.author; b.authorTitle = story.authorTitle }
-                b.source = story.page.absoluteString
-                if b.kicker.isEmpty { b.kicker = story.kicker }
-                b.photos = b.photos.map { p in photos.first { $0.id == p.id } ?? p }
-                let added = photos.filter { p in !b.photos.contains { $0.id == p.id } }
-                b.photos += added
-                newPhotos += added.count
-                if b != issue.articles[i] {
-                    b.updated = Date()
-                    let was = issue.articles[i]
-                    issue.articles[i] = b
-                    reflowArt(for: was, now: b)
-                    changed.append(b.plainHeadline)
-                } else { same += 1 }
-            }
-            if !changed.isEmpty {
-                let now = issue.articles
-                registerArticlesUndo(before, now, "Update from Website")
-                scheduleSave()
-            }
-            var lines: [String] = []
-            lines.append(changed.isEmpty ? "No story changed." : "Updated \(changed.count) \(changed.count == 1 ? "story" : "stories").")
-            if newPhotos > 0 { lines.append("Downloaded \(newPhotos) new \(newPhotos == 1 ? "photo" : "photos").") }
-            if same > 0 { lines.append("\(same) already matched the website.") }
-            if !missing.isEmpty { lines.append("Not found on poly.rpi.edu: " + missing.joined(separator: "; ") + ".") }
-            if !short.isEmpty { lines.append("\n\nCame in short:\n" + short.joined(separator: "\n")) }
-            tell("Update from Website", lines.joined(separator: " "))
-        }
+    /// The menu's Sync Stories with Website: the Sync & Priority step, syncing what's ticked there.
+    func updateFromWebsite() {
+        guard !issue.articles.isEmpty else { NSSound.beep(); return }
+        if issue.stage != .priority { go(to: .priority) }
+        syncStories(apply: true)
     }
 
-    private func registerArticlesUndo(_ before: [Article], _ after: [Article], _ name: String) {
+    func registerArticlesUndo(_ before: [Article], _ after: [Article], _ name: String) {
         undoManager?.registerUndo(withTarget: self) { s in
             s.issue.articles = before
             s.registerArticlesUndo(after, before, name)
@@ -496,11 +452,11 @@ final class IssueStore {
         scheduleSave()
     }
 
-    /// The next step: done adding stories, then generate the paper.
+    /// The next step: from Sync & Priority to Edit, from Edit to Compose (which makes the paper if there isn't one).
     func advance() {
         switch issue.stage {
-        case .stories: go(to: .priority)
-        case .priority: generate()
+        case .priority: go(to: .stories)
+        case .stories: go(to: .pages)
         case .pages: break
         }
     }

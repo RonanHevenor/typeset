@@ -158,7 +158,7 @@ struct Issue: Codable {
     /// Stories in priority order: the first leads the front page.
     var articles: [Article] = []
     var extras: [Extra] = []
-    var stage: Stage = .stories
+    var stage: Stage = .priority
     var layout: IssueLayout?
     /// A copy of every component version the pages use (Components.swift), so the file stands alone.
     var componentVersions: [Component] = []

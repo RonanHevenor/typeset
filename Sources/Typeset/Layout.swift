@@ -4,9 +4,12 @@ import CoreGraphics
 /// Where the editor is in making the issue.
 enum Stage: String, Codable, CaseIterable, Identifiable {
     case stories, priority, pages
+    /// The steps in the order the window shows them: the stories are brought in and ranked, then edited, then
+    /// composed into pages. (The raw values are what issue files hold, from when the steps had other names.)
+    static let allCases: [Stage] = [.priority, .stories, .pages]
     var id: String { rawValue }
     var title: String {
-        switch self { case .stories: "Content"; case .priority: "Priority"; case .pages: "Pages" }
+        switch self { case .priority: "Sync & Priority"; case .stories: "Edit"; case .pages: "Compose" }
     }
 }
 

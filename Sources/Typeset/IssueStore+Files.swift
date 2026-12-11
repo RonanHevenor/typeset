@@ -393,6 +393,8 @@ struct DocumentWindowState: NSViewRepresentable {
         let url = url, edited = edited
         DispatchQueue.main.async {
             guard let w = view.window else { return }
+            // the window is black to its edges, the toolbar included
+            if w.backgroundColor != .black { w.backgroundColor = .black; w.titlebarAppearsTransparent = true }
             if w.representedURL != url { w.representedURL = url }
             if w.isDocumentEdited != edited { w.isDocumentEdited = edited }
         }

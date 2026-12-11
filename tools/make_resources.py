@@ -100,7 +100,7 @@ def staff():
 
 def icon():
     """The app's icon: a black tile with the Mac icon's corners and a Greek capital delta on it, an open triangle
-    70% of the tile tall, a left-to-right rainbow. ICON_COLOR=white draws it white, ICON_COLOR=primary gives each
+    70% of the tile tall, white. ICON_COLOR=rainbow draws it a left-to-right rainbow, ICON_COLOR=primary gives each
     side a primary colour. (Earlier icons: ICON_STYLE=frame, a rainbow border round three orbs, or with
     ICON_MARK=bars round a Roman numeral II; ICON_STYLE=text with ICON_TEXT=2, or ICON_TEXT=II ICON_BARS=0.3
     ICON_HEIGHT=0.70, or ICON_TEXT=T2 ICON_KERN=-0.03 ICON_HEIGHT=0.461.)"""
@@ -114,7 +114,7 @@ def icon():
     HEIGHT = float(os.environ.get("ICON_HEIGHT", "0.66"))  # cap height, as a fraction of the tile
     BARS = float(os.environ.get("ICON_BARS", "0"))     # a Roman numeral's bars: how far past the strokes, in stems
     RAINBOW = [(255, 59, 48), (255, 149, 0), (255, 204, 0), (52, 199, 89), (10, 132, 255), (175, 82, 222)]
-    if os.environ.get("ICON_COLOR") == "white": RAINBOW = [(255, 255, 255)] * 2
+    if os.environ.get("ICON_COLOR", "white") == "white": RAINBOW = [(255, 255, 255)] * 2    # ICON_COLOR=rainbow for the rainbow
 
     def font(size):
         f = ImageFont.truetype(FACE[0], size, index=FACE[1])

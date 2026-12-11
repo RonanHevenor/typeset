@@ -7,13 +7,15 @@ struct ContentView: View {
 
     var body: some View {
         let stage: Stage = store.isEditingTemplate ? .pages : store.issue.stage
-        Group {
+        ZStack {
+            // one step gives way to the next: a short fade with a little growth, so the window never jumps
             switch stage {
-            case .stories: StoriesView()
-            case .priority: PriorityScreen()
-            case .pages: PagesScreen()
+            case .stories: StoriesView().transition(Self.step)
+            case .priority: PriorityScreen().transition(Self.step)
+            case .pages: PagesScreen().transition(Self.step)
             }
         }
+        .animation(.snappy(duration: 0.26), value: stage)
         .navigationTitle(store.documentTitle)
         .background(DocumentWindowState(url: store.fileURL, edited: store.isEdited))
         .navigationSubtitle((store.isEdited ? "Edited · " : "") + subtitle)
@@ -25,6 +27,8 @@ struct ContentView: View {
         }
         .onAppear { if Setup.shared.shouldOpenOnLaunch { openWindow(id: "setup") } }
     }
+
+    private static let step = AnyTransition.opacity.combined(with: .scale(scale: 0.985))
 
     private var subtitle: String {
         if store.isEditingTemplate { return "Template · \(store.issue.layout?.pages.count ?? 0) pages" }
@@ -43,8 +47,7 @@ struct ContentView: View {
         ToolbarItem(placement: .navigation) { MissingFontsButton() }
         ToolbarItem(placement: .principal) {
             StepSwitcher(selection: store.issue.stage) { store.go(to: $0) }
-            .frame(width: 270)
-            .help("Stories, then priority, then pages")
+            .frame(width: 400)
         }
         switch store.issue.stage {
         case .stories: StoriesToolbar()
@@ -59,15 +62,12 @@ struct StoriesToolbar: ToolbarContent {
     @Environment(IssueStore.self) private var store
     var body: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) { AddStoryMenu() }
-        if PolyWeb.enabled {
-            ToolbarItem(placement: .primaryAction) { RefreshStoriesButton() }
-        }
         ToolbarItem(placement: .primaryAction) {
             Button { store.advance() } label: {
-                Label("Done Adding", systemImage: "checkmark").labelStyle(.titleAndIcon)
+                Label("Compose", systemImage: "newspaper").labelStyle(.titleAndIcon)
             }
             .prominent()
-            .help("Done adding stories for now — set their priority next (⌘↩)")
+            .help("Lay the paper out (⌘↩)")
         }
     }
 }
@@ -96,26 +96,6 @@ struct AddStoryMenu: View {
     }
 }
 
-/// Reads every story again from the website; while it works, what it's doing.
-struct RefreshStoriesButton: View {
-    @Environment(IssueStore.self) private var store
-    var body: some View {
-        if let work = store.webWork {
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text(work).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .padding(.horizontal, 6)
-        } else {
-            Button { store.updateFromWebsite() } label: {
-                Label("Refresh Stories", systemImage: "arrow.triangle.2.circlepath").labelStyle(.titleAndIcon)
-            }
-            .help("Refresh every story's text and photos from poly.rpi.edu (⇧⌘U)")
-            .disabled(store.issue.articles.isEmpty)
-        }
-    }
-}
-
 /// The window's two panes: a sidebar the app keeps itself and whatever is beside it. The sidebar is as wide as it
 /// was last dragged on this step (each step has its own width), and Reset Layout puts it back. It's shown or hidden
 /// by the window's own button, so it can't be dragged shut and lost.
@@ -134,7 +114,8 @@ struct SidebarSplit<Sidebar: View, Detail: View>: View {
             if store.showSidebar {
                 sidebar
                     .frame(width: width)
-                    .background(.regularMaterial)
+                    .scrollContentBackground(.hidden)
+                    .background(Theme.raised)
                     .transition(.move(edge: .leading))
                 Divider()
                     .overlay {
@@ -172,12 +153,32 @@ struct SidebarToggle: View {
 struct PriorityToolbar: ToolbarContent {
     @Environment(IssueStore.self) private var store
     var body: some ToolbarContent {
+        if PolyWeb.enabled {
+            ToolbarItemGroup(placement: .primaryAction) {
+                if store.syncing {
+                    Button { store.stopSync() } label: {
+                        Label("Stop", systemImage: "stop.fill").labelStyle(.titleAndIcon)
+                    }
+                } else {
+                    Button { store.syncStories(apply: false) } label: {
+                        Label("Check", systemImage: "eye").labelStyle(.titleAndIcon)
+                    }
+                    .disabled(store.issue.articles.isEmpty)
+                    .help("Look every story up on poly.rpi.edu and mark what differs; nothing changes")
+                    Button { store.syncStories(apply: true) } label: {
+                        Label("Sync", systemImage: "arrow.triangle.2.circlepath").labelStyle(.titleAndIcon)
+                    }
+                    .prominent()
+                    .disabled(store.issue.articles.isEmpty || store.allTicks() == false)
+                    .help("Take the ticked parts from poly.rpi.edu (⇧⌘U)")
+                }
+            }
+        }
         ToolbarItem(placement: .primaryAction) {
             Button { store.advance() } label: {
-                Label("Generate Paper", systemImage: "newspaper").labelStyle(.titleAndIcon)
+                Label("Edit", systemImage: "square.and.pencil").labelStyle(.titleAndIcon)
             }
-            .prominent()
-            .help("Lay out the paper in this order (⌘↩)")
+            .help("Edit the stories (⌘↩)")
         }
     }
 }
@@ -186,14 +187,6 @@ struct PagesToolbar: ToolbarContent {
     @Environment(IssueStore.self) private var store
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            ControlGroup {
-                Button { store.zoom = (store.zoom / 1.25).clamped(0.25, 2) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
-                Button { store.zoom = (store.zoom * 1.25).clamped(0.25, 2) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
-            }
-            Toggle(isOn: Binding(get: { store.showGuides }, set: { store.showGuides = $0 })) {
-                Label("Guides", systemImage: "rectangle.split.3x1")
-            }
-            .help("Show margins, columns and overset text")
             Menu {
                 Button { store.generate() } label: { Label("Shuffle Paper", systemImage: "dice") }
                 Button { if let p = store.focusedPage { store.shufflePage(p) } } label: { Label("Shuffle This Page", systemImage: "die.face.3") }
@@ -214,10 +207,20 @@ struct PagesToolbar: ToolbarContent {
             }
             .fixedSize()
             .help("Shuffle, lock, add or clear pages")
-            Button { store.showInspector.toggle() } label: {
-                Label("Inspector", systemImage: "sidebar.trailing")
+            // what's shown, in words: the guides, the inspector, and how close the pages are
+            Menu {
+                Toggle(isOn: Binding(get: { store.showGuides }, set: { store.showGuides = $0 })) { Label("Guides", systemImage: "rectangle.split.3x1") }
+                Toggle(isOn: Binding(get: { store.showInspector }, set: { store.showInspector = $0 })) { Label("Inspector", systemImage: "sidebar.trailing") }
+                Toggle(isOn: Binding(get: { store.showSidebar }, set: { v in withAnimation(.snappy) { store.showSidebar = v } })) { Label("Page Thumbnails", systemImage: "sidebar.leading") }
+                Divider()
+                Button { withAnimation(.snappy(duration: 0.22)) { store.zoom = (store.zoom * 1.25).clamped(0.25, 2) } } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
+                Button { withAnimation(.snappy(duration: 0.22)) { store.zoom = (store.zoom / 1.25).clamped(0.25, 2) } } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }
+                Button { withAnimation(.snappy(duration: 0.22)) { store.zoomToFit() } } label: { Label("Fit Page Width", systemImage: "arrow.left.and.right") }
+                Button { withAnimation(.snappy(duration: 0.22)) { store.zoom = 1 } } label: { Label("Actual Size", systemImage: "1.magnifyingglass") }
+            } label: {
+                Label("View", systemImage: "eye").labelStyle(.titleAndIcon)
             }
-            .help(store.showInspector ? "Hide the inspector (⌥⌘I)" : "Show the inspector (⌥⌘I)")
+            .fixedSize()
         }
         ToolbarItem(placement: .primaryAction) {
             Button { store.exportPDF() } label: {
@@ -232,7 +235,7 @@ struct PagesToolbar: ToolbarContent {
 extension View {
     /// The window's main action for the current step.
     @ViewBuilder func prominent() -> some View {
-        buttonStyle(RainbowProminentStyle())
+        buttonStyle(ProminentStyle())
     }
 }
 
@@ -309,6 +312,7 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .animation(.snappy, value: store.issue.articles.map(\.id))
         .onDeleteCommand { if let id = store.selection { store.delete(id) } }
         .dropDestination(for: URL.self) { urls, _ in
             // image or PDF files dropped on the sidebar come in as images
@@ -447,7 +451,7 @@ struct EmptyEditorView: View {
             Label(store.issue.articles.isEmpty ? "No Stories Yet" : "No Story Selected", systemImage: "newspaper")
         } actions: {
             Button("Paste Article") { store.pasteArticle() }
-                .buttonStyle(RainbowProminentStyle())
+                .buttonStyle(ProminentStyle())
             HStack {
                 Button("New Article") { store.newArticle() }
                 if PolyWeb.enabled {

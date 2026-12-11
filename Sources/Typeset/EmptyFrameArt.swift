@@ -7,7 +7,7 @@ import AppKit
 /// many for body.
 enum EmptyFrameArt {
     /// The icon's rainbow, left to right.
-    static let rainbow: [NSColor] = [(255, 59, 48), (255, 149, 0), (255, 204, 0), (52, 199, 89), (10, 132, 255), (175, 82, 222)]
+    static let rainbow: [NSColor] = [(206, 206, 206), (188, 188, 188), (170, 170, 170), (156, 156, 156), (142, 142, 142), (128, 128, 128)]
         .map { NSColor(srgbRed: CGFloat($0.0) / 255, green: CGFloat($0.1) / 255, blue: CGFloat($0.2) / 255, alpha: 1) }
     static let gradient = NSGradient(colors: rainbow)!
 

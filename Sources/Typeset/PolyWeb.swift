@@ -240,6 +240,30 @@ enum PolyWeb {
         return docs
     }
 
+    /// Every story the website published since `date`, newest first, as the few fields a search needs: slug,
+    /// section, date, headline, kicker and the copy as plain text. A hundred to a request.
+    static func published(since date: Date) async throws -> [[String: Any]] {
+        let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var out: [[String: Any]] = []
+        var page = 1
+        while page <= 50 {
+            var c = URLComponents(url: site.appendingPathComponent("api/articles"), resolvingAgainstBaseURL: false)!
+            c.queryItems = [URLQueryItem(name: "where[publishedDate][greater_than]", value: iso.string(from: date)),
+                            URLQueryItem(name: "limit", value: "100"), URLQueryItem(name: "page", value: String(page)),
+                            URLQueryItem(name: "depth", value: "0"), URLQueryItem(name: "sort", value: "-publishedDate")]
+                + ["slug", "section", "publishedDate", "plainTitle", "kicker", "plainContent"].map { URLQueryItem(name: "select[\($0)]", value: "true") }
+            c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+            guard let url = c.url else { throw Failure.unreadable("the list of stories") }
+            let data = try await fetch(url).0
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let docs = json["docs"] as? [[String: Any]] else { throw Failure.unreadable("the list of stories") }
+            out += docs
+            guard json["hasNextPage"] as? Bool == true else { break }
+            page += 1
+        }
+        return out
+    }
+
     private static func request(_ url: URL) -> URLRequest {
         // always the site's own answer: an Update has to see what's there now, not a copy kept from the last one
         var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)

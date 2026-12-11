@@ -45,41 +45,75 @@ struct PageNavigator: View {
     let pages: [ComposedPage]
 
     var body: some View {
-        List(selection: Binding(get: { store.focusedPage }, set: { store.focusedPage = $0 })) {
-            ForEach(pages.indices, id: \.self) { i in
-                VStack(spacing: 6) {
-                    PageRenderView(page: pages[i])
-                        .frame(width: 104, height: 104 * HouseStyle.page.height / HouseStyle.page.width)
-                        .shadow(color: .black.opacity(0.2), radius: 1.5, y: 1)
-                        .overlay(alignment: .bottomTrailing) {
-                            if store.isLocked(i) { LockBadge(size: 18).offset(x: 6, y: 6) }
-                        }
-                        .overlay(alignment: .topTrailing) {
-                            if pages[i].hasProblems {
-                                Image(systemName: "exclamationmark.circle.fill")
-                                    .symbolRenderingMode(.palette)
-                                    .foregroundStyle(.white, .red)
-                                    .offset(x: 5, y: -5)
-                                    .help(pages[i].oversets.isEmpty ? "Empty space on this page" : "Text doesn't fit on this page")
-                            }
-                        }
-                    Text(pages[i].isFront ? "Front" : "\(i + 1)")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+        if store.isEditingTemplate {
+            // the template editor reorders its pages by dragging: a list
+            List(selection: Binding(get: { store.focusedPage }, set: { store.focusedPage = $0 })) {
+                ForEach(pages.indices, id: \.self) { i in
+                    thumbnail(i, width: 104)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .tag(i)
+                        .contextMenu { TemplatePageMenu(index: i, count: pages.count) }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .tag(i)
-                .contextMenu {
-                    if store.isEditingTemplate { TemplatePageMenu(index: i, count: pages.count) }
-                    else if let p = store.issue.layout?.pages[safe: i] { PageCommands(index: i, page: p) }
+                .onMove { from, to in
+                    if let f = from.first { store.movePage(f, to: f < to ? to - 1 : to) }
                 }
             }
-            .onMove(perform: store.isEditingTemplate ? { from, to in
-                if let f = from.first { store.movePage(f, to: f < to ? to - 1 : to) }      // the template editor reorders pages
-            } : nil)
+            .listStyle(.sidebar)
+        } else {
+            // the pages down the middle of the sidebar, as wide as it allows; the one in view outlined
+            GeometryReader { geo in
+                let width = (geo.size.width - 44).clamped(72, 240)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 18) {
+                            ForEach(pages.indices, id: \.self) { i in
+                                Button { store.focusedPage = i } label: { thumbnail(i, width: width) }
+                                    .buttonStyle(.plain)
+                                    .id(i)
+                                    .contextMenu {
+                                        if let p = store.issue.layout?.pages[safe: i] { PageCommands(index: i, page: p) }
+                                    }
+                                    .accessibilityLabel(pages[i].isFront ? "Front page" : "Page \(i + 1)")
+                                    .accessibilityAddTraits(store.focusedPage == i ? .isSelected : [])
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 18)
+                    }
+                    .onChange(of: store.focusedPage) { _, p in
+                        if let p { withAnimation(.snappy) { proxy.scrollTo(p) } }
+                    }
+                }
+            }
         }
-        .listStyle(.sidebar)
+    }
+
+    private func thumbnail(_ i: Int, width: CGFloat) -> some View {
+        let on = store.focusedPage == i
+        return VStack(spacing: 7) {
+            PageRenderView(page: pages[i])
+                .frame(width: width, height: width * HouseStyle.page.height / HouseStyle.page.width)
+                .overlay { Rectangle().strokeBorder(Theme.ink.opacity(on ? 1 : 0), lineWidth: 2).padding(-4) }
+                .scaleEffect(on ? 1 : 0.97)
+                .animation(.snappy(duration: 0.2), value: on)
+                .overlay(alignment: .bottomTrailing) {
+                    if store.isLocked(i) { LockBadge(size: 18).offset(x: 6, y: 6) }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if pages[i].hasProblems {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .symbolRenderingMode(.palette)
+                            .foregroundStyle(.white, .red)
+                            .offset(x: 5, y: -5)
+                            .help(pages[i].oversets.isEmpty ? "Empty space on this page" : "Text doesn't fit on this page")
+                    }
+                }
+            Text(pages[i].isFront ? "Front" : "\(i + 1)")
+                .font(.caption.weight(on ? .bold : .medium))
+                .foregroundStyle(on ? .primary : .secondary)
+        }
+        .contentShape(Rectangle())
     }
 }
 
@@ -128,7 +162,7 @@ struct PageCanvas: View {
                 }
             }
         }
-        .background(Color(nsColor: .underPageBackgroundColor))
+        .background(Theme.ground)
         .focusable()
         .focused($focused)
         .focusEffectDisabled()
@@ -186,7 +220,7 @@ struct CanvasStatusBar: View {
         let hard = store.fits.values.filter { abs($0.level) > Fit.comfortable + 0.001 && $0.overset == 0 }.count
         let locked = store.issue.layout?.pages.filter(\.locked).count ?? 0
         HStack(spacing: 14) {
-            Text("\(pages.count) pages")
+            Text("\(pages.count) pages").contentTransition(.numericText())
             if locked > 0 {
                 Label(locked == pages.count ? "all locked" : "\(locked) locked", systemImage: "lock.fill").foregroundStyle(.secondary)
             }
@@ -215,35 +249,37 @@ struct CanvasStatusBar: View {
             Spacer()
             Text(String(format: "stories can give up %.0f in²", room)).foregroundStyle(.secondary)
             Menu {
-                Button("Fit Page Width") { store.zoomToFit() }
+                Button("Fit Page Width") { withAnimation(.snappy(duration: 0.22)) { store.zoomToFit() } }
                 Divider()
                 ForEach([50, 75, 100, 125, 150, 200], id: \.self) { pct in
-                    Button("\(pct)%") { store.zoom = CGFloat(pct) / 100 }
+                    Button("\(pct)%") { withAnimation(.snappy(duration: 0.22)) { store.zoom = CGFloat(pct) / 100 } }
                 }
             } label: {
-                Text("\(Int((store.zoom * 100).rounded()))%").monospacedDigit()
+                Text("\(Int((store.zoom * 100).rounded()))%").monospacedDigit().contentTransition(.numericText())
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
             .help("Zoom")
         }
         .font(.caption)
+        .animation(.snappy, value: "\(pages.count)|\(locked)|\(overset)|\(blank)|\(online)|\(hard)|\(empty >= 0.05)")
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
-        .background(.bar)
+        .background(Theme.raised)
         .overlay(alignment: .top) { Divider() }
     }
 
     private func problem(_ title: String, _ symbol: String, _ color: Color, _ has: @escaping (ComposedPage) -> Bool) -> some View {
         Button { store.showNextProblem(has) } label: {
-            Label(title, systemImage: symbol).foregroundStyle(color)
+            Label(title, systemImage: symbol).foregroundStyle(color).contentTransition(.numericText())
         }
         .buttonStyle(.plain)
+        .transition(.opacity.combined(with: .scale(scale: 0.9)))
         .help("Go to the next page with this")
     }
 }
 
-/// The mark of a locked page: a black tile with the padlock in the rainbow, as the app's main buttons are.
+/// The mark of a locked page: a solid tile with the padlock cut out of it, as the app's main buttons are.
 struct LockBadge: View {
     var size: CGFloat = 22
     var bounce = 0
@@ -251,9 +287,9 @@ struct LockBadge: View {
         Image(systemName: "lock.fill")
             .font(.system(size: size * 0.5, weight: .bold))
             .symbolEffect(.bounce, value: bounce)
-            .foregroundStyle(Theme.rainbow)
+            .foregroundStyle(Theme.onInk)
             .frame(width: size, height: size)
-            .background(Circle().fill(Color.black.opacity(0.92)))
+            .background(Circle().fill(Theme.ink))
             .accessibilityLabel("Locked")
     }
 }
@@ -374,7 +410,7 @@ struct PageCard: View {
             if !store.isEditingTemplate {
                 Button { store.setLocked(!locked, page: index) } label: {
                     Image(systemName: locked ? "lock.fill" : "lock.open")
-                        .foregroundStyle(locked ? AnyShapeStyle(Theme.rainbow) : AnyShapeStyle(.primary))   // the open padlock plain, never the accent
+                        .foregroundStyle(locked ? AnyShapeStyle(Theme.ink) : AnyShapeStyle(.primary))   // the open padlock plain, never the accent
                         .frame(width: 18)
                         .contentTransition(.symbolEffect(.replace))
                         .contentShape(Rectangle())
@@ -1241,9 +1277,9 @@ struct ArtChip: View {
                     } else {
                         Image(systemName: "quote.opening")
                             .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(Theme.rainbow)
+                            .foregroundStyle(Theme.ink)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Theme.rainbow.opacity(0.12))
+                            .background(Theme.ink.opacity(0.12))
                     }
                 }
                 .frame(width: 46, height: 36)
