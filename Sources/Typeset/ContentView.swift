@@ -20,6 +20,8 @@ struct ContentView: View {
         .clipped()
         .overlay { if Splash.shared.showing { SplashView(splash: Splash.shared) } }
         .toolbar(Splash.shared.showing ? .hidden : .visible, for: .windowToolbar)
+        .toolbarBackground(Theme.ground, for: .windowToolbar)          // the bar across the top is black, as the window is
+        .toolbarBackground(.visible, for: .windowToolbar)
         .navigationTitle(store.documentTitle)
         .background(DocumentWindowState(url: store.fileURL, edited: store.isEdited, bare: Splash.shared.showing))
         .navigationSubtitle((store.isEdited ? "Edited · " : "") + subtitle)
