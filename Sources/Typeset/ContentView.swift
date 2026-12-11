@@ -4,24 +4,32 @@ import SwiftUI
 struct ContentView: View {
     @Environment(IssueStore.self) private var store
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.undoManager) private var undoManager
 
     var body: some View {
         let stage: Stage = store.isEditingTemplate ? .pages : store.issue.stage
         // one step slides off as the next slides on, the way the tile in the switcher goes: `StepSlide` does it
         // with pictures of the two, so the steps themselves change at once
-        ZStack {
-            switch stage {
-            case .stories: StoriesView()
-            case .priority: PriorityScreen()
-            case .pages: PagesScreen()
+        // a hairline under the bar across the top, and the steps start below it: with nothing between them and
+        // the bar, the lists down the sides ran up under it and their first rows were hidden
+        VStack(spacing: 0) {
+            Hairline()
+            ZStack {
+                switch stage {
+                case .stories: StoriesView()
+                case .priority: PriorityScreen()
+                case .pages: PagesScreen()
+                }
             }
+            .overlay { StepSlideHost() }           // takes clicks only while a picture stands in for a step (SlideView.hitTest)
+            .clipped()
         }
-        .overlay { StepSlideHost().allowsHitTesting(false) }
-        .clipped()
         .overlay { if Splash.shared.showing { SplashView(splash: Splash.shared) } }
         .toolbar(Splash.shared.showing ? .hidden : .visible, for: .windowToolbar)
         .toolbarBackground(Theme.ground, for: .windowToolbar)          // the bar across the top is black, as the window is
         .toolbarBackground(.visible, for: .windowToolbar)
+        .onAppear { store.undoManager = undoManager }           // undo works on every step, not only Compose
+        .onChange(of: undoManager) { _, u in store.undoManager = u }
         .navigationTitle(store.documentTitle)
         .background(DocumentWindowState(url: store.fileURL, edited: store.isEdited, bare: Splash.shared.showing))
         .navigationSubtitle((store.isEdited ? "Edited · " : "") + subtitle)

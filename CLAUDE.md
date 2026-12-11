@@ -53,7 +53,11 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
   - The three steps (`Stage`, Layout.swift): Setup (`.priority`, PriorityScreen.swift: the issue manager down the
     side, Sync & Priority beside it), Edit (`.stories`), Compose (`.pages`). The raw values are what issue files
     hold; `Stage.allCases` is the order shown. `StepSlide.swift` slides between them with pictures of the two
-    steps, not the live views.
+    steps, not the live views: a step seen before slides in at once from its kept picture while the step itself
+    is built underneath; a click in that gap greys and dims the picture under the word Loading.
+  - Undo: every change to the issue is a step (`recordHistory`, Store.swift, taken when the working copy is
+    saved); changes that register their own step set `historyBase` so they aren't counted twice. Each text field
+    has its own typing history (`Coordinator.typing`).
   - `Splash.swift`: the opening on every launch after the first, in the app's own window (the logo, the date,
     then the app); `TYPESET_NO_SPLASH=1` skips it for a test run.
   - `IssueManager.swift`: the `.typeset` files in Downloads and Documents, versions of one issue (same volume and

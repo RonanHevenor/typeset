@@ -73,27 +73,23 @@ struct ProminentStyle: ButtonStyle {
     }
 }
 
-/// The Setup · Edit · Compose switcher: three equal segments and one solid tile behind them, which slides
-/// to the step chosen. The tile is one view moved by the step's place (not a tile per segment matched to the
-/// next), so it glides whatever else the toolbar is doing.
+/// The Setup · Edit · Compose switcher: three equal segments and one solid tile, which slides to the step chosen.
+/// The tile and the dark lettering on it are layers the window server moves (`SwitcherTile`): the tile starts at the
+/// click and glides while the main thread builds the step, and the lettering is dark exactly where the tile is, at
+/// every moment of the way. The white lettering under it never changes.
 struct StepSwitcher: View {
     let selection: Stage
     let go: (Stage) -> Void
     @State private var hovered: Stage?
-    /// The step the tile is on: the chosen one, a moment later, when the window's slide starts (`StepSlide`).
-    @State private var shown: Stage?
 
     var body: some View {
         let steps = Stage.allCases
-        let current = shown ?? selection
-        let at = CGFloat(steps.firstIndex(of: current) ?? 0)
         HStack(spacing: 0) {
             ForEach(steps) { stage in
-                let on = stage == current
                 Button { go(stage) } label: {
                     Text(stage.title)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(on ? Theme.onInk : Theme.ink.opacity(hovered == stage ? 1 : 0.75))
+                        .font(.system(size: SwitcherTile.fontSize, weight: .medium))
+                        .foregroundStyle(Theme.ink.opacity(hovered == stage ? 1 : 0.75))
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 4)
@@ -101,23 +97,109 @@ struct StepSwitcher: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { hovered = $0 ? stage : (hovered == stage ? nil : hovered) }
-                .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityAddTraits(stage == selection ? .isSelected : [])
             }
         }
-        .background {
-            GeometryReader { g in
-                let w = g.size.width / CGFloat(max(1, steps.count))
-                Capsule().fill(Theme.ink).frame(width: w).offset(x: at * w)
-            }
-        }
+        .overlay { SwitcherTile(index: steps.firstIndex(of: selection) ?? 0, titles: steps.map(\.title)) }
         .padding(2)
         .background(Capsule().fill(Theme.ink.opacity(0.1)))
-        .animation(.spring(response: 0.36, dampingFraction: 1), value: current)
         .animation(.snappy(duration: 0.12), value: hovered)
-        .onChange(of: selection) { _, now in
-            DispatchQueue.main.asyncAfter(deadline: .now() + StepSlide.settle) { shown = now }
+    }
+}
+
+/// The switcher's white tile, with the steps' names in black where it lies over them.
+struct SwitcherTile: NSViewRepresentable {
+    static let fontSize: CGFloat = 13
+    var index: Int
+    var titles: [String]
+    func makeNSView(context: Context) -> TileView { TileView() }
+    func updateNSView(_ view: TileView, context: Context) { view.titles = titles; view.move(to: index) }
+
+    final class TileView: NSView {
+        /// The tile in the window, so the step's change can start it moving before SwiftUI gets round to it.
+        static weak var current: TileView?
+        private let tile = CALayer()
+        /// The names in black, over the whole switcher, seen only through `window` (the tile's shape, moving with it).
+        private let dark = CALayer(), window_ = CALayer()
+        private var labels: [CATextLayer] = []
+        private var index = -1
+        var titles: [String] = [] { didSet { if titles != oldValue { rebuild() } } }
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            tile.backgroundColor = NSColor.white.cgColor
+            window_.backgroundColor = NSColor.black.cgColor
+            dark.mask = window_
+            layer?.addSublayer(tile)
+            layer?.addSublayer(dark)
+            Self.current = self
         }
-        .onAppear { shown = selection }
+        required init?(coder: NSCoder) { fatalError() }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override var isFlipped: Bool { true }
+
+        private func rebuild() {
+            labels.forEach { $0.removeFromSuperlayer() }
+            labels = titles.map { t in
+                let l = CATextLayer()
+                l.string = t
+                l.font = NSFont.systemFont(ofSize: SwitcherTile.fontSize, weight: .medium)
+                l.fontSize = SwitcherTile.fontSize
+                l.foregroundColor = NSColor.black.cgColor
+                l.alignmentMode = .center
+                l.truncationMode = .end
+                dark.addSublayer(l)
+                return l
+            }
+            needsLayout = true
+        }
+
+        private func frame(for i: Int) -> CGRect {
+            let w = bounds.width / CGFloat(max(1, titles.count))
+            return CGRect(x: CGFloat(i) * w, y: 0, width: w, height: bounds.height)
+        }
+
+        override func layout() {
+            super.layout()
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            let at = frame(for: max(0, index))
+            tile.frame = at
+            tile.cornerRadius = bounds.height / 2
+            dark.frame = bounds
+            window_.frame = at
+            window_.cornerRadius = bounds.height / 2
+            let font = NSFont.systemFont(ofSize: SwitcherTile.fontSize, weight: .medium)
+            let line = ceil(font.ascender - font.descender + font.leading)
+            let scale = window?.backingScaleFactor ?? 2
+            for (i, l) in labels.enumerated() {
+                let f = frame(for: i)
+                l.contentsScale = scale
+                l.frame = CGRect(x: f.minX, y: ((bounds.height - line) / 2).rounded(), width: f.width, height: line)
+            }
+            CATransaction.commit()
+        }
+
+        func move(to i: Int) {
+            guard i != index else { return }
+            let first = index < 0 || bounds.width < 1
+            let from = tile.position.x
+            index = i
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            tile.frame = frame(for: i)
+            window_.frame = tile.frame
+            CATransaction.commit()
+            guard !first else { return }
+            for layer in [tile, window_] {
+                let a = CASpringAnimation(perceptualDuration: 0.34, bounce: 0)
+                a.keyPath = "position.x"
+                a.fromValue = from
+                a.toValue = tile.position.x
+                a.duration = min(a.settlingDuration, 0.5)
+                layer.add(a, forKey: "move")
+            }
+            CATransaction.flush()
+        }
     }
 }
 

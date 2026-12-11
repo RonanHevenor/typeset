@@ -248,6 +248,7 @@ extension IssueStore {
     }
 
     func replaceIssue(with new: Issue) {
+        StepSlide.shared.forget()
         inPlace = nil
         canvasSelection = nil
         focusedPage = nil
@@ -255,6 +256,7 @@ extension IssueStore {
         issue = new
         selection = issue.articles.first?.id
         undoManager?.removeAllActions()
+        historyBase = new
         saveNow()
     }
 

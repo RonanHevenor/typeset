@@ -12,7 +12,10 @@ final class IssueStore {
             guard newValue.stage != issue.stage else { return }
             let order = Stage.allCases
             stepForward = (order.firstIndex(of: newValue.stage) ?? 0) >= (order.firstIndex(of: issue.stage) ?? 0)
-            if !document.isTemplate { StepSlide.shared.begin(forward: stepForward) }
+            if !document.isTemplate {
+                SwitcherTile.TileView.current?.move(to: order.firstIndex(of: newValue.stage) ?? 0)
+                StepSlide.shared.begin(from: issue.stage, to: newValue.stage, forward: stepForward)
+            }
         }
     }
     @ObservationIgnored var stepForward = true
@@ -47,6 +50,7 @@ final class IssueStore {
             if let seed = Bundle.main.url(forResource: "seed-issue", withExtension: "json"), let s = Self.load(from: seed) { issue = s }
         }
         selection = issue.articles.first?.id
+        historyBase = issue
         restoreDocument()
         // a save still waiting when the app quits is written before it goes
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -132,6 +136,41 @@ final class IssueStore {
 
     func saveNow() {
         if let data = try? Self.encoder().encode(issue) { try? data.write(to: Self.saveURL, options: .atomic); noteWorkingCopy(data) }
+        recordHistory()
+    }
+
+    // MARK: history
+
+    /// Every change to the issue is an undo step, whatever made it (a story reordered or deleted, a sync, a desk,
+    /// words typed in a field once the typing pauses). The changes that register their own step (the pages, the
+    /// ads) note the issue here as they do, so they aren't counted twice. Which step the window is on isn't part
+    /// of it: undoing never changes tabs.
+    func recordHistory() {
+        guard let um = undoManager, !um.isUndoing, !um.isRedoing, !editing else { return }
+        guard let base = historyBase else { historyBase = issue; return }
+        var now = issue
+        now.stage = base.stage
+        guard now != base else { return }
+        registerHistory(base)
+        historyBase = issue
+    }
+
+    private func registerHistory(_ before: Issue) {
+        undoManager?.registerUndo(withTarget: self) { s in
+            let now = s.issue
+            var back = before
+            back.stage = now.stage
+            s.leaveInPlace()
+            s.issue = back
+            if let chosen = s.selection, !back.articles.contains(where: { $0.id == chosen }), !back.extras.contains(where: { $0.id == chosen }) {
+                s.selection = back.articles.first?.id
+            }
+            s.pruneSelection()
+            s.historyBase = back
+            s.registerHistory(now)
+            s.scheduleSave()
+        }
+        undoManager?.setActionName("Change")
     }
 
     // MARK: queries
@@ -252,6 +291,7 @@ final class IssueStore {
     }
 
     func registerArticlesUndo(_ before: [Article], _ after: [Article], _ name: String) {
+        historyBase = issue
         undoManager?.registerUndo(withTarget: self) { s in
             s.issue.articles = before
             s.registerArticlesUndo(after, before, name)
@@ -293,7 +333,11 @@ final class IssueStore {
     // MARK: layout
 
     @ObservationIgnored let composer = Composer()
-    @ObservationIgnored weak var undoManager: UndoManager?
+    @ObservationIgnored weak var undoManager: UndoManager? {
+        didSet { undoManager?.levelsOfUndo = 2000 }             // a long way back
+    }
+    /// The issue as the last undo step left it (`recordHistory`).
+    @ObservationIgnored var historyBase: Issue?
     @ObservationIgnored private var editing = false
     var editingNow: Bool { editing }
     @ObservationIgnored private var editBefore: IssueLayout?
@@ -590,6 +634,7 @@ final class IssueStore {
     func recoverLostDrag() { pointerCancelled() }
 
     private func registerUndo(_ before: IssueLayout?, _ name: String) {
+        historyBase = issue
         undoManager?.registerUndo(withTarget: self) { s in
             let now = s.issue.layout
             s.issue.layout = before
@@ -1280,6 +1325,7 @@ final class IssueStore {
     }
 
     private func registerExtrasUndo(_ before: ([Extra], IssueLayout?), _ name: String) {
+        historyBase = issue
         undoManager?.registerUndo(withTarget: self) { s in
             let now = (s.issue.extras, s.issue.layout)
             s.issue.extras = before.0

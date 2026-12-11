@@ -38,6 +38,7 @@ struct BodyEditor: NSViewRepresentable {
     func updateNSView(_ tv: TypesetTextView, context: Context) {
         context.coordinator.parent = self
         guard paragraphs != context.coordinator.last else { return }
+        context.coordinator.typing.removeAllActions()          // the text was changed from outside: its typing history no longer fits
         tv.textStorage?.setAttributedString(Markup.attributed(paragraphs))
         tv.textStorage.map { Theme.indentParagraphs($0) }
         context.coordinator.last = paragraphs
@@ -56,6 +57,10 @@ struct BodyEditor: NSViewRepresentable {
         var parent: BodyEditor
         var last: [String] = []
         init(_ parent: BodyEditor) { self.parent = parent }
+
+        /// The field's own undo history, for typing; the issue's history (every change, by pauses) is the window's.
+        let typing = UndoManager()
+        func undoManager(for view: NSTextView) -> UndoManager? { typing }
 
         func textDidChange(_ note: Notification) {
             guard let tv = note.object as? TypesetTextView, let storage = tv.textStorage else { return }

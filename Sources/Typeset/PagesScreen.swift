@@ -12,6 +12,10 @@ struct PagesScreen: View {
         @Bindable var store = store
         let pages = store.displayPages
         // the bar along the bottom runs the whole width of the window, under the thumbnails and the inspector
+        GeometryReader { window in
+        // the split the window starts with: on a wide window the inspector takes about a third of it, so the page
+        // sits large between the thumbnails and the stories; on a narrow one the inspector is its usual column
+        let inspector: CGFloat = window.size.width >= 1400 ? (window.size.width * 0.35).rounded() : 280
         VStack(spacing: 0) {
         SidebarSplit(name: "pages", ideal: 168, range: 140...260) {
             PageNavigator(pages: pages)
@@ -30,9 +34,10 @@ struct PagesScreen: View {
             Group {
                 if let ip = store.inPlace { InPlaceInspector(edit: ip) } else { LayoutInspector(pages: pages) }
             }
-            .inspectorColumnWidth(min: 240, ideal: 280, max: 1600)
+            .inspectorColumnWidth(min: 240, ideal: inspector, max: 1600)
         }
         if !pages.isEmpty { CanvasStatusBar(pages: pages) }
+        }
         }
         .id(store.layoutResets)
         .onDisappear { store.leaveInPlace() }               // another step, or another issue: the edits are kept
