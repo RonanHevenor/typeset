@@ -73,29 +73,27 @@ struct ProminentStyle: ButtonStyle {
     }
 }
 
-/// The Sync & Priority · Edit · Compose switcher: the current step a solid tile that slides to the one chosen.
+/// The Sync & Priority · Edit · Compose switcher: three equal segments and one solid tile behind them, which slides
+/// to the step chosen. The tile is one view moved by the step's place (not a tile per segment matched to the
+/// next), so it glides whatever else the toolbar is doing.
 struct StepSwitcher: View {
     let selection: Stage
     let go: (Stage) -> Void
-    @Namespace private var tile
     @State private var hovered: Stage?
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Stage.allCases) { stage in
+        let steps = Stage.allCases
+        let at = CGFloat(steps.firstIndex(of: selection) ?? 0)
+        HStack(spacing: 0) {
+            ForEach(steps) { stage in
                 let on = stage == selection
                 Button { go(stage) } label: {
                     Text(stage.title)
-                        .font(.body.weight(on ? .semibold : .regular))
-                        .foregroundStyle(on ? AnyShapeStyle(Theme.onInk) : AnyShapeStyle(.primary))
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(on ? Theme.onInk : Theme.ink.opacity(hovered == stage ? 1 : 0.75))
                         .lineLimit(1)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 4)
                         .frame(maxWidth: .infinity)
-                        .background {
-                            if on { Capsule().fill(Theme.ink).matchedGeometryEffect(id: "tile", in: tile) }
-                            else if hovered == stage { Capsule().fill(Color.primary.opacity(0.08)) }
-                        }
+                        .padding(.vertical, 4)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -103,9 +101,15 @@ struct StepSwitcher: View {
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
+        .background {
+            GeometryReader { g in
+                let w = g.size.width / CGFloat(max(1, steps.count))
+                Capsule().fill(Theme.ink).frame(width: w).offset(x: at * w)
+            }
+        }
         .padding(2)
-        .background(Capsule().fill(Color.primary.opacity(0.07)))
-        .animation(.snappy(duration: 0.28), value: selection)
+        .background(Capsule().fill(Theme.ink.opacity(0.1)))
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: selection)
         .animation(.snappy(duration: 0.12), value: hovered)
     }
 }
@@ -119,5 +123,85 @@ struct Chip<Content: View>: View {
             .padding(.horizontal, 11)
             .padding(.vertical, 5)
             .background(Capsule().fill(Theme.ink.opacity(0.1)))
+    }
+}
+
+/// A second-rank action: white lettering in a hairline outline, which fills a little under the pointer and more
+/// when pressed. For toolbar buttons, menus and the buttons inside a screen.
+struct QuietStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    var compact = false
+    func makeBody(configuration: Configuration) -> some View { Face(configuration: configuration, enabled: enabled, compact: compact) }
+
+    private struct Face: View {
+        let configuration: Configuration
+        let enabled: Bool
+        let compact: Bool
+        @State private var hovering = false
+        var body: some View {
+            configuration.label
+                .font(compact ? .callout : .body)
+                .foregroundStyle(Theme.ink.opacity(enabled ? 1 : 0.35))
+                .padding(.horizontal, compact ? 9 : 11)
+                .padding(.vertical, compact ? 3 : 4.5)
+                .background(Capsule().fill(Theme.ink.opacity(!enabled ? 0 : configuration.isPressed ? 0.22 : hovering ? 0.12 : 0)))
+                .overlay(Capsule().strokeBorder(Theme.ink.opacity(enabled ? (hovering ? 0.55 : 0.28) : 0.12), lineWidth: 1))
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .contentShape(Capsule())
+                .onHover { hovering = $0 }
+                .animation(.snappy(duration: 0.14), value: configuration.isPressed)
+                .animation(.snappy(duration: 0.14), value: hovering)
+        }
+    }
+}
+
+extension View {
+    /// A second-rank action, as `QuietStyle` draws it.
+    func quiet(compact: Bool = false) -> some View { buttonStyle(QuietStyle(compact: compact)) }
+    /// A menu drawn as a quiet button.
+    func quietMenu(compact: Bool = false) -> some View { menuStyle(.button).buttonStyle(QuietStyle(compact: compact)) }
+}
+
+/// The line between one part of a window and the next.
+struct Hairline: View {
+    var body: some View { Rectangle().fill(Theme.ink.opacity(0.14)).frame(height: 1) }
+}
+
+/// A row that can be the chosen one: chosen, it's a solid white tile and everything on it turns to black; under the
+/// pointer it lifts off the black a little.
+struct SelectableRow<Content: View>: View {
+    let selected: Bool
+    let action: () -> Void
+    @ViewBuilder var content: Content
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            content
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? Theme.ink : Theme.ink.opacity(hovering ? 0.09 : 0)))
+                .environment(\.colorScheme, selected ? .light : .dark)      // on the white tile, the text colours are the light ones
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.snappy(duration: 0.16), value: selected)
+        .animation(.snappy(duration: 0.1), value: hovering)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Makes the window it's in black to its edges, the title bar included. Behind a window's content.
+struct BlackWindow: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        DispatchQueue.main.async {
+            guard let w = view.window, w.backgroundColor != .black else { return }
+            w.backgroundColor = .black
+            w.titlebarAppearsTransparent = true
+        }
     }
 }

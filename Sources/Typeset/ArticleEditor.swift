@@ -107,7 +107,7 @@ struct BylineField: View {
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
-                MarkupField(markup: $author, placeholder: "Author", font: HouseStyle.font("Raleway-SemiBold", 16), color: HouseStyle.bylineRed)
+                MarkupField(markup: $author, placeholder: "Author", font: HouseStyle.font("Raleway-SemiBold", 16), color: .white)
                 MarkupField(markup: $title, placeholder: "Title — e.g. Senior Reporter", font: HouseStyle.font("MyriadPro-It", 14), color: .secondaryLabelColor)
             }
 

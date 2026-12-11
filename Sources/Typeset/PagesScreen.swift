@@ -932,6 +932,8 @@ struct LayoutInspector: View {
             ComponentsSection(pageCount: pages.count)
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .background(Theme.ground)
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter { ["png", "jpg", "jpeg", "tif", "tiff", "heic", "gif", "pdf"].contains($0.pathExtension.lowercased()) }
             for u in files { store.addExtra(u.pathExtension.lowercased() == "pdf" ? .ad : .image, file: u) }
@@ -1352,10 +1354,25 @@ final class PageNSView: NSView {
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }      // clicks belong to the SwiftUI layer above
 
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // while the page changes size (a zoom, a pinch, the sidebar dragged) its last drawing is stretched, which
+        // costs nothing; it's set again, sharp, once the size has been still for a moment
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
     override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
         super.setFrameSize(newSize)
         setBoundsSize(HouseStyle.page)                                // draw in page points at any zoom
+        guard changed else { return }
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(sharpen), object: nil)
+        perform(#selector(sharpen), with: nil, afterDelay: 0.12, inModes: [.common])
     }
+
+    @objc private func sharpen() { needsDisplay = true }
 
     override func draw(_ dirtyRect: NSRect) {
         page?.draw(guides: guides, markers: markers)

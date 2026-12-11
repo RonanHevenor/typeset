@@ -7,15 +7,19 @@ struct ContentView: View {
 
     var body: some View {
         let stage: Stage = store.isEditingTemplate ? .pages : store.issue.stage
+        // one step slides off as the next slides on, the way the tile in the switcher went
+        let forward = store.stepForward
+        let slide = AnyTransition.asymmetric(insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
+                                             removal: .move(edge: forward ? .leading : .trailing).combined(with: .opacity))
         ZStack {
-            // one step gives way to the next: a short fade with a little growth, so the window never jumps
             switch stage {
-            case .stories: StoriesView().transition(Self.step)
-            case .priority: PriorityScreen().transition(Self.step)
-            case .pages: PagesScreen().transition(Self.step)
+            case .stories: StoriesView().transition(slide)
+            case .priority: PriorityScreen().transition(slide)
+            case .pages: PagesScreen().transition(slide)
             }
         }
-        .animation(.snappy(duration: 0.26), value: stage)
+        .clipped()
+        .animation(.spring(response: 0.34, dampingFraction: 0.9), value: stage)
         .navigationTitle(store.documentTitle)
         .background(DocumentWindowState(url: store.fileURL, edited: store.isEdited))
         .navigationSubtitle((store.isEdited ? "Edited · " : "") + subtitle)
@@ -27,8 +31,6 @@ struct ContentView: View {
         }
         .onAppear { if Setup.shared.shouldOpenOnLaunch { openWindow(id: "setup") } }
     }
-
-    private static let step = AnyTransition.opacity.combined(with: .scale(scale: 0.985))
 
     private var subtitle: String {
         if store.isEditingTemplate { return "Template · \(store.issue.layout?.pages.count ?? 0) pages" }
@@ -49,6 +51,8 @@ struct ContentView: View {
             StepSwitcher(selection: store.issue.stage) { store.go(to: $0) }
             .frame(width: 400)
         }
+        // the step's actions sit at the window's right edge, the switcher in the middle of what's left
+        if #available(macOS 26.0, *) { ToolbarSpacer(.flexible) }
         switch store.issue.stage {
         case .stories: StoriesToolbar()
         case .priority: PriorityToolbar()
@@ -90,7 +94,8 @@ struct AddStoryMenu: View {
         } label: {
             Label("Add Story", systemImage: "plus").labelStyle(.titleAndIcon)
         }
-        .menuIndicator(.visible)
+        .quietMenu()
+        .menuIndicator(.hidden)
         .fixedSize()
         .help("Add a story, an ad, an image or a graphic")
     }
@@ -159,10 +164,12 @@ struct PriorityToolbar: ToolbarContent {
                     Button { store.stopSync() } label: {
                         Label("Stop", systemImage: "stop.fill").labelStyle(.titleAndIcon)
                     }
+                    .quiet()
                 } else {
                     Button { store.syncStories(apply: false) } label: {
                         Label("Check", systemImage: "eye").labelStyle(.titleAndIcon)
                     }
+                    .quiet()
                     .disabled(store.issue.articles.isEmpty)
                     .help("Look every story up on poly.rpi.edu and mark what differs; nothing changes")
                     Button { store.syncStories(apply: true) } label: {
@@ -178,6 +185,7 @@ struct PriorityToolbar: ToolbarContent {
             Button { store.advance() } label: {
                 Label("Edit", systemImage: "square.and.pencil").labelStyle(.titleAndIcon)
             }
+            .quiet()
             .help("Edit the stories (⌘↩)")
         }
     }
@@ -205,6 +213,8 @@ struct PagesToolbar: ToolbarContent {
             } label: {
                 Label("Layout", systemImage: "dice").labelStyle(.titleAndIcon)
             }
+            .quietMenu()
+            .menuIndicator(.hidden)
             .fixedSize()
             .help("Shuffle, lock, add or clear pages")
             // what's shown, in words: the guides, the inspector, and how close the pages are
@@ -220,6 +230,8 @@ struct PagesToolbar: ToolbarContent {
             } label: {
                 Label("View", systemImage: "eye").labelStyle(.titleAndIcon)
             }
+            .quietMenu()
+            .menuIndicator(.hidden)
             .fixedSize()
         }
         ToolbarItem(placement: .primaryAction) {
@@ -269,17 +281,24 @@ struct SidebarView: View {
 
     var body: some View {
         @Bindable var store = store
-        let status: [Article.ID: IssueStore.StoryStatus] = store.issue.paperNotGenerated ? [:] : store.storyStatus()
-        List(selection: $store.selection) {
-            ForEach(Desk.allCases) { desk in
-                let items = store.articles(on: desk)
-                if !items.isEmpty {
-                    Section {
-                        ForEach(items) { a in
-                            ArticleRow(article: a, pages: store.issue.paperNotGenerated ? nil : (status[a.id]?.pages ?? []))
-                                .tag(a.id)
+        // where each story runs, from the layout alone: typing in the editor sets no pages
+        let status: [Article.ID: [Int]] = store.issue.paperNotGenerated ? [:] : store.storyPages()
+        let order = Desk.allCases.flatMap { store.articles(on: $0).map(\.id) } + store.issue.extras.map(\.id)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(Desk.allCases) { desk in
+                        let items = store.articles(on: desk)
+                        if !items.isEmpty {
+                            sectionTitle(desk.rawValue, desk.symbol)
+                            ForEach(items) { a in
+                                SelectableRow(selected: store.selection == a.id, action: { store.selection = a.id }) {
+                                    ArticleRow(article: a, pages: store.issue.paperNotGenerated ? nil : (status[a.id] ?? []))
+                                }
+                                .id(a.id)
+                                .transition(.opacity.combined(with: .move(edge: .leading)))
                                 .contextMenu {
-                                    if status[a.id]?.pages.isEmpty == false {
+                                    if status[a.id]?.isEmpty == false {
                                         Button("Show on Page") { store.showOnPage(a.id) }
                                         Divider()
                                     }
@@ -291,27 +310,35 @@ struct SidebarView: View {
                                     Divider()
                                     Button("Delete", role: .destructive) { store.delete(a.id) }
                                 }
-                        }
-                    } header: {
-                        Label(desk.rawValue, systemImage: desk.symbol)
-                    }
-                }
-            }
-            if !store.issue.extras.isEmpty {
-                Section {
-                    ForEach(store.issue.extras) { e in
-                        ExtraRow(extra: e)
-                            .tag(e.id)
-                            .contextMenu {
-                                Button("Delete", role: .destructive) { store.removeExtra(e.id) }
                             }
+                        }
                     }
-                } header: {
-                    Label("Ads & Graphics", systemImage: "rectangle.on.rectangle.angled")
+                    if !store.issue.extras.isEmpty {
+                        sectionTitle("Ads & Graphics", "rectangle.on.rectangle.angled")
+                        ForEach(store.issue.extras) { e in
+                            SelectableRow(selected: store.selection == e.id, action: { store.selection = e.id }) { ExtraRow(extra: e) }
+                                .id(e.id)
+                                .contextMenu {
+                                    Button("Delete", role: .destructive) { store.removeExtra(e.id) }
+                                }
+                        }
+                    }
                 }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 10)
+            }
+            .onChange(of: store.selection) { _, id in
+                if let id { withAnimation(.snappy) { proxy.scrollTo(id) } }
             }
         }
-        .listStyle(.sidebar)
+        .focusable()
+        .focusEffectDisabled()
+        .onMoveCommand { dir in
+            // the arrow keys walk the stories, as they do a list
+            guard dir == .up || dir == .down, !order.isEmpty else { return }
+            let i = store.selection.flatMap { order.firstIndex(of: $0) } ?? (dir == .down ? -1 : order.count)
+            store.selection = order[(i + (dir == .down ? 1 : -1)).clamped(0, order.count - 1)]
+        }
         .animation(.snappy, value: store.issue.articles.map(\.id))
         .onDeleteCommand { if let id = store.selection { store.delete(id) } }
         .dropDestination(for: URL.self) { urls, _ in
@@ -334,9 +361,11 @@ struct SidebarView: View {
                 }
                 .font(.callout)
                 .padding(.horizontal, 8).padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.07)))
-                .padding(.horizontal, 12).padding(.bottom, 8)
+                .overlay(Capsule().strokeBorder(Theme.ink.opacity(0.28), lineWidth: 1))
+                .padding(.horizontal, 12).padding(.bottom, 10)
+                Hairline()
             }
+            .background(Theme.raised)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack {
@@ -348,7 +377,18 @@ struct SidebarView: View {
             .foregroundStyle(.secondary)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
+            .background(Theme.raised)
+            .overlay(alignment: .top) { Hairline() }
         }
+    }
+
+    private func sectionTitle(_ title: String, _ symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.top, 14)
+            .padding(.bottom, 4)
     }
 
     private func move(_ id: Article.ID, to desk: Desk) {
@@ -453,9 +493,9 @@ struct EmptyEditorView: View {
             Button("Paste Article") { store.pasteArticle() }
                 .buttonStyle(ProminentStyle())
             HStack {
-                Button("New Article") { store.newArticle() }
+                Button("New Article") { store.newArticle() }.quiet()
                 if PolyWeb.enabled {
-                    Button("Add from a Poly Link…") { store.addFromLinkPrompt() }
+                    Button("Add from a Poly Link…") { store.addFromLinkPrompt() }.quiet()
                         .disabled(store.webWork != nil)
                 }
             }

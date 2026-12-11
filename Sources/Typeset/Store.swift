@@ -6,7 +6,15 @@ import UniformTypeIdentifiers
 /// The issue being assembled. Autosaves to ~/Library/Application Support/Typeset/issue.json.
 @Observable
 final class IssueStore {
-    var issue = Issue()
+    var issue = Issue() {
+        didSet {
+            // which way the window slides when the step changes: on towards Compose, or back
+            guard issue.stage != oldValue.stage else { return }
+            let order = Stage.allCases
+            stepForward = (order.firstIndex(of: issue.stage) ?? 0) >= (order.firstIndex(of: oldValue.stage) ?? 0)
+        }
+    }
+    @ObservationIgnored var stepForward = true
     var selection: Article.ID?
     var search = ""
     /// The paper's staff, from setup (Setup.swift).
@@ -103,6 +111,11 @@ final class IssueStore {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
             self?.saveNow()
+            // then, still idle: set the pages for the stories as they now stand, so Compose opens at once and its
+            // fits are already on their way. Only in the app (a background worker), and never while typing.
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled, let self, self.composer.worker != nil, self.issue.stage != .pages, self.issue.layout != nil else { return }
+            _ = self.displayPages
         }
     }
 
@@ -1688,6 +1701,19 @@ final class IssueStore {
         var empty = 0                    // empty body lines across its blocks
         var blocks: [(page: Int, id: StoryBlock.ID)] = []
         var firstBlock: (page: Int, id: StoryBlock.ID)? { blocks.first }
+    }
+
+    /// The pages each story is on, read from the layout alone. Nothing is set in type for this, so it costs nothing
+    /// to ask on every keystroke (the Edit step's sidebar does); `storyStatus` composes the pages.
+    func storyPages() -> [Article.ID: [Int]] {
+        var out: [Article.ID: [Int]] = [:]
+        guard let layout = issue.layout else { return out }
+        for (i, p) in layout.pages.enumerated() {
+            for b in p.stories + componentBlocks(on: i).map(\.block) where out[b.article]?.last != i + 1 {
+                out[b.article, default: []].append(i + 1)
+            }
+        }
+        return out
     }
 
     func storyStatus() -> [Article.ID: StoryStatus] {

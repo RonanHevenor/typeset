@@ -2,17 +2,17 @@ import AppKit
 
 /// The parts of a story that can be taken from the website, each a column of the Sync & Priority table.
 enum SyncPart: String, CaseIterable, Identifiable, Hashable {
-    case headline, kicker, byline, text, photos, captions
+    case headline, kicker, author, authorTitle, text, photos, captions
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .headline: "Headline"; case .kicker: "Kicker"; case .byline: "Byline"
+        case .headline: "Headline"; case .kicker: "Kicker"; case .author: "Author"; case .authorTitle: "Title"
         case .text: "Text"; case .photos: "Photos"; case .captions: "Captions"
         }
     }
     /// What a story takes from the website unless it's unticked. The headline and kicker are written for print,
     /// so they start unticked.
-    static let usual: Set<SyncPart> = [.byline, .text, .photos, .captions]
+    static let usual: Set<SyncPart> = [.author, .authorTitle, .text, .photos, .captions]
 }
 
 /// Where a story stands against the website, as the Sync & Priority step shows it.
@@ -41,7 +41,8 @@ extension IssueStore {
         var out: [SyncPart: String] = [:]
         if !s.headline.isEmpty, s.headline != a.headline { out[.headline] = "differs" }
         if !s.kicker.isEmpty, s.kicker != a.kicker { out[.kicker] = a.kicker.isEmpty ? "new" : "differs" }
-        if !s.author.isEmpty, s.author != a.author || s.authorTitle != a.authorTitle { out[.byline] = "differs" }
+        if !s.author.isEmpty, s.author != a.author { out[.author] = "differs" }
+        if !s.authorTitle.isEmpty, s.authorTitle != a.authorTitle { out[.authorTitle] = a.authorTitle.isEmpty ? "new" : "differs" }
         if !s.body.isEmpty, s.body != a.body {
             let was = a.wordCount, now = s.body.joined(separator: " ").split(whereSeparator: { $0.isWhitespace }).count
             out[.text] = now == was ? "edited" : "\(now > was ? "+" : "−")\(abs(now - was)) words"
@@ -97,15 +98,20 @@ extension IssueStore {
         return rows.allSatisfy { $0 == true } && !rows.isEmpty ? true : rows.allSatisfy { $0 == false } ? false : nil
     }
 
-    var syncCounts: (done: Int, total: Int, differ: Int, missing: Int) {
-        var c = (0, 0, 0, 0)
+    /// How the run stands: stories answered of those asked, how many have a ticked part that still differs, how
+    /// many were just synced, and how many the website doesn't have.
+    var syncCounts: (done: Int, total: Int, differ: Int, synced: Int, missing: Int) {
+        var c = (0, 0, 0, 0, 0)
         for a in issue.articles {
             guard let s = sync[a.id] else { continue }
             c.1 += 1
             switch s {
             case .waiting, .checking, .updating: break
-            case .found(_, let d, _, _): c.0 += 1; if !d.isEmpty { c.2 += 1 }
-            case .missing, .failed: c.0 += 1; c.3 += 1
+            case .found(_, let d, let applied, _):
+                c.0 += 1
+                if !Set(d.keys).isDisjoint(with: syncParts[a.id] ?? SyncPart.usual) { c.2 += 1 }
+                if !applied.isEmpty { c.3 += 1 }
+            case .missing, .failed: c.0 += 1; c.4 += 1
             }
         }
         return c
@@ -196,7 +202,8 @@ extension IssueStore {
         var b = issue.articles[i]
         if wanted.contains(.headline) { b.headline = story.headline }
         if wanted.contains(.kicker) { b.kicker = story.kicker }
-        if wanted.contains(.byline) { b.author = story.author; b.authorTitle = story.authorTitle }
+        if wanted.contains(.author) { b.author = story.author }
+        if wanted.contains(.authorTitle) { b.authorTitle = story.authorTitle }
         if wanted.contains(.text) { b.body = story.body }
         if wanted.contains(.captions) {
             for (p, w) in Self.matched(b.photos, story.photos).pairs {

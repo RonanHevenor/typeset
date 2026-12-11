@@ -145,11 +145,13 @@ struct TypesetApp: App {
             LibraryView()
                 .environment(store)
                 .tint(Theme.brandSolid)
+                .background(BlackWindow())
         }
         .defaultSize(width: 640, height: 520)
         Window("Set Up Typeset", id: "setup") {
             SetupView()
                 .tint(Theme.brandSolid)
+                .background(BlackWindow())
         }
         .windowResizability(.contentSize)
     }

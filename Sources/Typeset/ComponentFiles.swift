@@ -156,6 +156,8 @@ final class ComponentEditorWindows: NSObject, NSWindowDelegate {
         w.title = e.name
         w.subtitle = "Component"
         w.contentViewController = NSHostingController(rootView: ComponentEditorView().environment(e).tint(Theme.brandSolid))
+        w.backgroundColor = .black
+        w.titlebarAppearsTransparent = true
         w.delegate = self
         w.setFrameAutosaveName("ComponentEditor")
         windows[ObjectIdentifier(e)] = w

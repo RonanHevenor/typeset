@@ -9,7 +9,7 @@ struct PriorityScreen: View {
     @State private var selection: Set<Article.ID> = []
 
     enum Col {
-        static let tick: CGFloat = 30, rank: CGFloat = 40, part: CGFloat = 68, status: CGFloat = 132, badge: CGFloat = 112
+        static let tick: CGFloat = 30, rank: CGFloat = 40, part: CGFloat = 62, status: CGFloat = 132, badge: CGFloat = 104
         static let rowInsets = EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
     }
 
@@ -37,26 +37,28 @@ struct PriorityScreen: View {
 
     private var table: some View {
         let placements = store.placements
-        return List(selection: $selection) {
-            Section {
+        // the column titles are the table's own row above the list, not a list header: nothing of the system's
+        // behind them, and they stay put while the stories scroll
+        return VStack(spacing: 0) {
+            SyncColumnHeader()
+            List(selection: $selection) {
                 ForEach(Array(store.issue.articles.enumerated()), id: \.element.id) { i, a in
                     SyncRow(rank: i + 1, article: a, placement: placements[a.id] ?? .inside)
                         .tag(a.id)
                         .listRowInsets(Col.rowInsets)
+                        .listRowSeparatorTint(Theme.ink.opacity(0.12))
                         .contextMenu { rowMenu(a, at: i) }
                 }
                 .onMove { from, to in
                     withAnimation(.snappy) { store.issue.articles.move(fromOffsets: from, toOffset: to) }
                     store.scheduleSave()
                 }
-            } header: {
-                SyncColumnHeader().listRowInsets(Col.rowInsets)
             }
+            .listStyle(.plain)
+            .alternatingRowBackgrounds(.disabled)
+            .scrollContentBackground(.hidden)
+            .animation(.snappy, value: store.issue.articles.map(\.id))
         }
-        .listStyle(.inset)
-        .alternatingRowBackgrounds(.disabled)
-        .scrollContentBackground(.hidden)
-        .animation(.snappy, value: store.issue.articles.map(\.id))
         .frame(maxWidth: 1180)
         .frame(maxWidth: .infinity)
     }
@@ -89,16 +91,17 @@ struct PriorityScreen: View {
             Group {
                 if store.syncing {
                     HStack(spacing: 7) {
-                        ProgressView(value: Double(c.done), total: Double(max(1, c.total))).frame(width: 120)
+                        ProgressView(value: Double(c.done), total: Double(max(1, c.total))).frame(width: 120).tint(Theme.ink)
                         Text("\(c.done) of \(c.total)").monospacedDigit().contentTransition(.numericText())
                     }
                     .foregroundStyle(.secondary)
                     .transition(.opacity.combined(with: .move(edge: .trailing)))
                 } else if c.done > 0 {
                     HStack(spacing: 12) {
+                        if c.synced > 0 { Label("\(c.synced) synced", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
                         if c.differ > 0 { Label("\(c.differ) differ", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.orange) }
                         if c.missing > 0 { Label("\(c.missing) not found", systemImage: "questionmark.circle").foregroundStyle(.secondary) }
-                        if c.differ == 0, c.missing == 0 { Label("All up to date", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
+                        if c.synced == 0, c.differ == 0, c.missing == 0 { Label("All up to date", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
                     }
                     .transition(.opacity.combined(with: .move(edge: .trailing)))
                 }
@@ -126,7 +129,7 @@ struct PriorityScreen: View {
         .padding(.horizontal, 24)
         .padding(.vertical, 12)
         .background(Theme.raised)
-        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .top) { Hairline() }
     }
 
     private func move(_ id: Article.ID, by delta: Int) {
@@ -185,9 +188,9 @@ struct SyncColumnHeader: View {
                 .help("Every part of every story")
             Text("Story").frame(maxWidth: .infinity, alignment: .leading).padding(.leading, Col.rank)
             ForEach(SyncPart.allCases) { part in
-                VStack(spacing: 5) {
+                VStack(spacing: 6) {
                     Text(part.title)
-                    TickBox(state: store.columnTicks(part)) { store.setSync($0, part: part) }
+                    TickBox(state: store.columnTicks(part), size: 14) { store.setSync($0, part: part) }
                 }
                 .frame(width: Col.part)
                 .accessibilityElement(children: .combine)
@@ -196,10 +199,12 @@ struct SyncColumnHeader: View {
             Text("Website").frame(width: Col.status, alignment: .leading).padding(.leading, 10)
             Text("Runs").frame(width: Col.badge, alignment: .trailing)
         }
-        .font(.caption.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .padding(.vertical, 6)
-        .padding(.horizontal, 8)                               // a header sits that much wider than the rows under it
+        .font(.caption.weight(.medium))
+        .foregroundStyle(Theme.ink.opacity(0.6))
+        .padding(.top, 4)
+        .padding(.bottom, 9)
+        .padding(.horizontal, Col.rowInsets.leading + 7)       // as the rows under it are inset, and the list's own margin
+        .overlay(alignment: .bottom) { Hairline() }
     }
 }
 
@@ -364,8 +369,10 @@ struct AddStoriesBar: View {
                 Button { withAnimation(.snappy) { store.pasteArticle() } } label: {
                     Label("Paste Article", systemImage: "doc.on.clipboard")
                 }
+                .quiet()
                 .help("Paste a story copied from Google Docs (⇧⌘V)")
                 Button { store.newArticle() } label: { Label("New Article", systemImage: "square.and.pencil") }
+                    .quiet()
                 if let work = store.webWork {
                     HStack(spacing: 6) { ProgressView().controlSize(.small); Text(work).foregroundStyle(.secondary) }
                         .transition(.opacity)
@@ -422,8 +429,7 @@ struct AddStoriesBar: View {
         }
         .font(.callout)
         .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.07)))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(searching ? 0.5 : 0), lineWidth: 1))
+        .overlay(Capsule().strokeBorder(Theme.ink.opacity(searching ? 0.9 : 0.28), lineWidth: 1))
         .frame(maxWidth: 460)
         .animation(.snappy(duration: 0.15), value: searching)
     }
