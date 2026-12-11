@@ -100,7 +100,7 @@ def staff():
 
 def icon():
     """II, for Typeset 2: a black tile with the Mac icon's corners with a
-    thick border round it and two orbs side by side inside, for the 2. Border and orbs are one left-to-right
+    thick border round it and two orbs inside, a large one and a small one on the diagonal, for the 2. Border and orbs are one left-to-right
     rainbow. (ICON_MARK=bars draws a Roman numeral II instead, its stems running from the border at the top to
     the border at the bottom.)
     ICON_BORDER and ICON_STEM are their widths and ICON_GAP the space between the stems, as fractions of the tile.
@@ -167,11 +167,14 @@ def icon():
         d.rounded_rectangle(**squircle(box), fill=255)
         d.rounded_rectangle(**squircle((box[0] + line, box[1] + line, box[2] - line, box[3] - line), inset=line), fill=0)
         cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-        if os.environ.get("ICON_MARK", "orbs") == "orbs":          # two orbs side by side, for the 2
-            orb = float(os.environ.get("ICON_ORB", "0.27")) * t
-            apart = float(os.environ.get("ICON_ORB_GAP", "0.1")) * t
-            d.ellipse((cx - apart / 2 - orb, cy - orb / 2, cx - apart / 2, cy + orb / 2), fill=255)
-            d.ellipse((cx + apart / 2, cy - orb / 2, cx + apart / 2 + orb, cy + orb / 2), fill=255)
+        if os.environ.get("ICON_MARK", "orbs") == "orbs":          # two orbs on the diagonal, for the 2
+            # a large orb low on the left and a small one up to its right, on the diagonal
+            big = float(os.environ.get("ICON_ORB", "0.36")) * t
+            small = float(os.environ.get("ICON_ORB_SMALL", "0.2")) * t
+            bx, by = cx - 0.1 * t, cy + 0.1 * t
+            sx, sy = cx + 0.2 * t, cy - 0.2 * t
+            d.ellipse((bx - big / 2, by - big / 2, bx + big / 2, by + big / 2), fill=255)
+            d.ellipse((sx - small / 2, sy - small / 2, sx + small / 2, sy + small / 2), fill=255)
         else:                                                      # ICON_MARK=bars: a II, its stems meeting the border
             d.rectangle((cx - gap / 2 - stem, box[1] + line / 2, cx - gap / 2, box[3] - line / 2), fill=255)
             d.rectangle((cx + gap / 2, box[1] + line / 2, cx + gap / 2 + stem, box[3] - line / 2), fill=255)
