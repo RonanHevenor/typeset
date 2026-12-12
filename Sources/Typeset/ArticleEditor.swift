@@ -76,15 +76,16 @@ struct Rule: View {
     }
 }
 
-/// A story's desk: every desk in a row, the story's own on a solid tile, which slides to the one chosen.
+/// A story's desk: every desk in a row, the story's own first, on a solid tile. The tile stays where it is:
+/// choosing another desk slides the names along until that one is under it, and the tile takes its width.
 struct DeskChip: View {
     @Binding var desk: Desk
     @State private var hovered: Desk?
-    @State private var frames: [Desk: CGRect] = [:]
+    @State private var widths: [Desk: CGFloat] = [:]
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(Desk.allCases) { d in
+            ForEach([desk] + Desk.allCases.filter { $0 != desk }) { d in
                 let on = d == desk
                 Button { desk = d } label: {
                     Text(d.rawValue.uppercased())
@@ -97,16 +98,13 @@ struct DeskChip: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { hovered = $0 ? d : (hovered == d ? nil : hovered) }
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("desks")) } action: { frames[d] = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { widths[d] = $0 }
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .background(alignment: .topLeading) {
-            if let f = frames[desk] {
-                Capsule().fill(Theme.ink).frame(width: f.width, height: f.height).offset(x: f.minX, y: f.minY)
-            }
+        .background(alignment: .leading) {
+            if let w = widths[desk] { Capsule().fill(Theme.ink).frame(width: w) }
         }
-        .coordinateSpace(.named("desks"))
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: desk)
         .animation(.snappy(duration: 0.12), value: hovered)
         .fixedSize()
