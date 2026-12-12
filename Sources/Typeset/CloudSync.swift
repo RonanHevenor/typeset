@@ -81,6 +81,9 @@ final class CloudSync {
     static let shared = CloudSync()
 
     var state: CloudState = .off
+    /// The open issue's own save, which comes before any syncing: changes not yet written, then being written.
+    enum LocalSave { case none, unsaved, saving }
+    var localSave: LocalSave = .none
     private(set) var user: CloudUser?
     private(set) var disk: (used: Int64, free: Int64, total: Int64)?
     /// Other people's versions on the server, for the issue manager.

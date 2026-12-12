@@ -112,6 +112,7 @@ final class IssueStore {
 
     func scheduleSave() {
         saveTask?.cancel()
+        CloudSync.shared.localSave = .unsaved
         saveTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled else { return }
@@ -137,6 +138,12 @@ final class IssueStore {
     func saveNow() {
         if let data = try? Self.encoder().encode(issue) { try? data.write(to: Self.saveURL, options: .atomic); noteWorkingCopy(data) }
         recordHistory()
+        // the sync box says Saving until the syncing has had time to take over
+        CloudSync.shared.localSave = .saving
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(2600))
+            if CloudSync.shared.localSave == .saving { CloudSync.shared.localSave = .none }
+        }
     }
 
     // MARK: history

@@ -13,37 +13,51 @@ extension CloudSync {
     }
 }
 
-/// The sync state, at the right end of the bottom bar: green when everything is in step, blue while it's working
-/// (or waiting on the server), red with the reason when it isn't. Clicking it shows who's signed in and the
-/// server's space.
+/// What has become of the work, at the right end of the bottom bar: Unsaved while there are changes not yet
+/// written, Saving while they're written and sent, Sync complete once the server has them, and Saved locally when
+/// they're on this Mac but couldn't be sent. Clicking it shows who's signed in and the server's space.
 struct SyncBadge: View {
     @State private var cloud = CloudSync.shared
     @State private var showing = false
     @State private var pulse = false
     @Environment(\.openWindow) private var openWindow
 
-    private var look: (color: Color, text: String) {
+    private enum Phase: Equatable { case unsaved, saving, complete, waiting(String), local(String) }
+
+    private var phase: Phase {
+        if cloud.localSave == .unsaved { return .unsaved }
+        if cloud.localSave == .saving { return .saving }
         switch cloud.state {
-        case .off: (.clear, "")
+        case .off, .complete: return .complete
+        case .syncing: return .saving
+        case .waiting(let why): return .waiting(why)
+        case .problem(let why): return .local(why)
+        }
+    }
+
+    private var look: (color: Color, text: String) {
+        switch phase {
+        case .unsaved: (Color(red: 0.80, green: 0.50, blue: 0.10), "Unsaved")
+        case .saving: (Color(red: 0.14, green: 0.45, blue: 0.94), "Saving")
         case .complete: (Color(red: 0.16, green: 0.62, blue: 0.29), "Sync complete")
-        case .syncing: (Color(red: 0.14, green: 0.45, blue: 0.94), "Syncing")
         case .waiting(let why): (Color(red: 0.14, green: 0.45, blue: 0.94), why)
-        case .problem(let why): (Color(red: 0.84, green: 0.2, blue: 0.2), why)
+        case .local: (Color(white: 0.34), "Saved locally")
         }
     }
 
     @ViewBuilder private var mark: some View {
-        switch cloud.state {
+        switch phase {
+        case .unsaved:
+            boxed(Circle().fill(.white).frame(width: 5, height: 5))
         case .complete:
             boxed(Image(systemName: "checkmark").font(.system(size: 8.5, weight: .heavy)))
-        case .syncing:
+        case .saving:
             boxed(Image(systemName: "cloud.fill").font(.system(size: 8, weight: .bold)).opacity(pulse ? 0.25 : 1))
                 .onAppear { pulse = false; withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { pulse = true } }
         case .waiting:
             boxed(Image(systemName: "cloud.fill").font(.system(size: 8, weight: .bold)))
-        case .problem:
-            Image(systemName: "exclamationmark.circle").font(.system(size: 14, weight: .semibold))
-        case .off: EmptyView()
+        case .local:
+            Image(systemName: "wifi.slash").font(.system(size: 12, weight: .semibold))
         }
     }
 
@@ -66,12 +80,13 @@ struct SyncBadge: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .animation(.snappy(duration: 0.25), value: cloud.state)
+            .animation(.snappy(duration: 0.25), value: phase)
             .accessibilityLabel("Cloud Sync: \(look.text)")
             .popover(isPresented: $showing, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Cloud Sync").font(.headline)
                     if let u = cloud.user { Text(u.name.isEmpty ? u.email : u.name) }
+                    if case .problem(let why) = cloud.state { Text(why).foregroundStyle(.secondary) }
                     CloudSpace()
                     Button("Typeset Settings…") { showing = false; openWindow(id: "setup") }
                         .buttonStyle(QuietStyle())
