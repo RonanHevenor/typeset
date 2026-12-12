@@ -70,7 +70,11 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
     `cloud-files.json` beside the working copy, not in the file, so a copy is a version of its own; a file
     belongs to whoever sent it first. What's sent is the file's parts by checksum, in pieces, with big pictures
     cut down (`CloudEngine.rendition`). The open issue's pages go up as PDFs and pictures a while after the
-    editing stops. The box at the right end of every bottom bar (`BottomBar`, `SyncBadge`) shows the state: green,
+    editing stops. A version on the server whose pages are out of date (nobody had it open) is drawn by a Mac
+    with Typeset open and time to spare (`CloudSpare.swift`): the Mac it came from first, in a process of its
+    own (`Typeset --draw-pages <file> --out <folder>`) held at background priority while someone's at the Mac,
+    never on battery; `TYPESET_SPARE=always` skips the idle check and `--cloud --spare` runs a round with no
+    window. The box at the right end of every bottom bar (`BottomBar`, `SyncBadge`) shows the state: green,
     blue, or red with the reason. The server is the separate `typeset-cloud` repository. For a test run:
     `TYPESET_SYNC_SERVER`, `TYPESET_CLOUD_DIR` (where versions come down), `TYPESET_PAGES_DELAY`, and
     `Typeset --cloud --email <e> --password <p> [--pages <file>] [--save-session]` runs one pass with no window

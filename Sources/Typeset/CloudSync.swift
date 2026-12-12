@@ -94,6 +94,8 @@ final class CloudSync {
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var pagesTimer: Timer?
     @ObservationIgnored weak var store: IssueStore?
+    @ObservationIgnored var drawingSpare = false
+    @ObservationIgnored var spareProcess: Process?
     @ObservationIgnored let work = DispatchQueue(label: "typeset.cloud", qos: .utility)
     @ObservationIgnored var ledger = CloudLedger()
 
@@ -234,6 +236,15 @@ final class CloudSync {
         state = Self.server == nil ? .off : .problem("Not signed in")
     }
 
+    /// For `--cloud --spare`: one round of spare-time drawing as the account just signed in.
+    @MainActor
+    func spareOnce(token: String, user: CloudUser) async {
+        self.token = token
+        self.user = user
+        state = .complete
+        await drawSpare()
+    }
+
     // MARK: a pass
 
     @MainActor
@@ -279,6 +290,7 @@ final class CloudSync {
             }
             if let failure = outcome.failure { throw failure }
             state = .complete
+            Task { await self.drawSpare() }                     // pages for versions that have none, if this Mac is idle
             if outcome.sent, pagesTimer?.isValid != true { schedulePages(after: 3) }
             else if let open, ledger.files[open].map({ $0.rev > 0 && $0.pageImages == nil }) == true, pagesTimer?.isValid != true { schedulePages(after: 3) }
         } catch {

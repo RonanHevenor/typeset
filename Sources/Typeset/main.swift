@@ -14,6 +14,10 @@ if CommandLine.arguments.contains("--fetch") {
     // reads, see PolyWebHeadless.swift
     exit(PolyWeb.headless(Array(CommandLine.arguments.dropFirst())))
 }
+if CommandLine.arguments.contains("--draw-pages") {
+    // `Typeset --draw-pages <file.typeset> --out <folder>`: what Cloud Sync runs to draw a version's pages
+    exit(MainActor.assumeIsolated { DrawPages.run(Array(CommandLine.arguments.dropFirst())) })
+}
 if CommandLine.arguments.contains("--cloud") {
     exit(CloudHeadless.run(Array(CommandLine.arguments.dropFirst())))
 }

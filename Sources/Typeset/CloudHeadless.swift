@@ -3,7 +3,8 @@ import Foundation
 /// `Typeset --cloud --email <e> --password <p> [--pages <file.typeset>]`: one Cloud Sync pass without a window, for
 /// checking the engine against a test server. The server comes from `TYPESET_SYNC_SERVER`, the files from
 /// `TYPESET_ISSUE_DIRS`, what's remembered from `GALLEY_DATA_DIR`, and versions that come down go to
-/// `TYPESET_CLOUD_DIR`. With `--pages`, that file's pages are drawn and sent as well.
+/// `TYPESET_CLOUD_DIR`. With `--pages`, that file's pages are drawn and sent as well; with `--spare`,
+/// versions the server says have no pages are drawn as an idle Mac would (`TYPESET_SPARE=always` skips the idle check).
 enum CloudHeadless {
     static func run(_ args: [String]) -> Int32 {
         func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil } }
@@ -81,6 +82,10 @@ enum CloudHeadless {
                     }
                     let total = blobs.values.reduce(0) { $0 + $1.count }
                     print("pages: \(sent) sent, \(total / 1024) KB")
+                }
+                if args.contains("--spare") {
+                    await CloudSync.shared.spareOnce(token: me.token, user: me.user)
+                    print("spare: done")
                 }
             } catch {
                 print("failed: \(CloudAPI.failure(error).reason) (\(error))")
