@@ -288,7 +288,18 @@ enum DrawPages {
             try fm.createDirectory(at: media, withIntermediateDirectories: true)
             let issue = try IssueFile.read(URL(fileURLWithPath: file), mediaDir: media)
             // an issue that hasn't been laid out has no pages to show
-            let pages = issue.layout == nil ? [] : Composer().compose(issue)
+            let composer = Composer()
+            let pages = issue.layout == nil ? [] : composer.compose(issue)
+            // for checking another typesetter against this one: how each story was copyfit
+            if let dump = ProcessInfo.processInfo.environment["TYPESET_FITS"] {
+                var fits: [String: Any] = [:]
+                for (id, f) in composer.settings {
+                    let info = composer.fits[id]
+                    fits[id.uuidString] = ["level": f.level, "local": Dictionary(uniqueKeysWithValues: f.local.map { (String($0.key), ["from": $0.value.from, "level": $0.value.level]) }),
+                                           "used": info?.used ?? 0, "room": info?.room ?? 0, "overset": info?.overset ?? 0]
+                }
+                try? JSONSerialization.data(withJSONObject: fits, options: [.sortedKeys, .prettyPrinted]).write(to: URL(fileURLWithPath: dump))
+            }
             let parts = CloudSync.readerParts(issue: issue, pages: pages)
             var list: [[String: Any]] = []
             for (i, page) in pages.enumerated() {
