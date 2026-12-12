@@ -69,9 +69,22 @@ struct SyncBadge: View {
     var body: some View {
         if cloud.state != .off {
             Button { showing.toggle() } label: {
-                HStack(spacing: 7) {
-                    mark
-                    Text(look.text).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).fixedSize()
+                // as wide as its widest label, so the box doesn't change size as the state does
+                ZStack {
+                    ForEach(["Unsaved", "Saving", "Sync complete", "Saved locally"], id: \.self) { t in
+                        HStack(spacing: 7) {
+                            Color.clear.frame(width: 15, height: 15)
+                            Text(t).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).fixedSize()
+                        }
+                        .hidden()
+                    }
+                    // one label fades and slides out as the next comes in
+                    HStack(spacing: 7) {
+                        mark
+                        Text(look.text).font(.system(size: 11.5, weight: .semibold)).lineLimit(1).fixedSize()
+                    }
+                    .id(look.text)
+                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 4)), removal: .opacity.combined(with: .offset(y: -4))))
                 }
                 .foregroundStyle(.white)
                 .padding(.horizontal, 11)
@@ -80,7 +93,7 @@ struct SyncBadge: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .animation(.snappy(duration: 0.25), value: phase)
+            .animation(.easeInOut(duration: 0.32), value: phase)
             .accessibilityLabel("Cloud Sync: \(look.text)")
             .popover(isPresented: $showing, arrowEdge: .top) {
                 VStack(alignment: .leading, spacing: 10) {
