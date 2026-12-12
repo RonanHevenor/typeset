@@ -74,6 +74,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   </dict></array>
 </dict></plist>
 PLIST
-codesign --force --deep -s - "$APP" >/dev/null 2>&1
+# Signed with this Mac's own signing identity when it has one, so macOS remembers the folders the app was allowed
+# to read from one build to the next (an unsigned build is a different app to it every time, and it asks again).
+# TYPESET_SIGN names an identity; "-" signs without one.
+SIGN="${TYPESET_SIGN:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) .*/\1/p' | head -1)}"
+codesign --force --deep -s "${SIGN:--}" "$APP" >/dev/null 2>&1 || codesign --force --deep -s - "$APP" >/dev/null 2>&1
 echo "built $APP"
 if [ "$OPEN" = 1 ]; then open "$APP"; fi
