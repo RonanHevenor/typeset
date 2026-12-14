@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// One story on the website, as the search knows it.
+/// One story in Newsroom or on the website, as the search knows it.
 struct WebEntry: Codable, Identifiable, Hashable {
     var slug: String
     var section: String
@@ -9,7 +9,10 @@ struct WebEntry: Codable, Identifiable, Hashable {
     var title: String
     var kicker: String
     var body: String                   // the copy as plain text
-    var id: String { slug }
+    /// The story in Newsroom, when it's there. Not kept on the Mac.
+    var room: Newsroom.Entry?
+    var id: String { room?.id ?? slug }
+    private enum CodingKeys: String, CodingKey { case slug, section, published, title, kicker, body }
 
     var page: URL { PolyWeb.pageURL(section: section, published: published, slug: slug) }
     var date: Date? {
@@ -20,16 +23,18 @@ struct WebEntry: Codable, Identifiable, Hashable {
         }
         return nil
     }
-    var words: Int { body.split(whereSeparator: { $0.isWhitespace }).count }
+    var words: Int { room?.words ?? body.split(whereSeparator: { $0.isWhitespace }).count }
 }
 
-/// The last year of the website's stories, kept on this Mac so they can be searched as you type and added to the
-/// issue: `website-stories.json` beside the issue. Read again from the site when it's more than a few minutes old.
+/// Newsroom's stories and the last year of the website's as one list, to be searched as you type and added to the
+/// issue. A story that's in both is there once, as Newsroom's. The website's are kept on this Mac: `website-stories.json` beside the issue. Read again from the site when it's more than a few minutes old.
 @Observable
 final class WebIndex {
     static let shared = WebIndex()
 
     private(set) var entries: [WebEntry] = []
+    /// The website's own, as they're kept.
+    @ObservationIgnored private var website: [WebEntry] = []
     private(set) var updated: Date?
     private(set) var loading = false
     private(set) var problem: String?
@@ -46,17 +51,31 @@ final class WebIndex {
         }
     }
 
-    private func set(_ e: [WebEntry]) {
+    private func set(_ web: [WebEntry], _ room: [Newsroom.Entry] = Newsroom.shared.stories) {
+        website = web
+        let copy = Dictionary(web.map { ($0.slug, $0.body) }, uniquingKeysWith: { a, _ in a }), there = Set(room.compactMap(\.slug))
+        // what's ready or out first, the latest before the rest; what's still being written after it
+        let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let ours = room.map { r in
+            WebEntry(slug: r.slug ?? "", section: r.section ?? "", published: r.published ?? iso.string(from: Date(timeIntervalSince1970: r.updated / 1000)),
+                     title: r.title, kicker: r.kicker, body: r.slug.flatMap { copy[$0] } ?? "", room: r)
+        }
+        let order = ["Copy": 0, "Published": 1, "In progress": 2]
+        let e = ours.sorted { (order[$0.room!.status] ?? 3, $1.published) < (order[$1.room!.status] ?? 3, $0.published) } + web.filter { !there.contains($0.slug) }
         entries = e
-        keys = Dictionary(e.map { ($0.slug, Key(title: Self.fold($0.title), words: Self.words($0.title + " " + $0.kicker), body: Self.fold($0.body))) },
+        keys = Dictionary(e.map { ($0.id, Key(title: Self.fold($0.title), words: Self.words(([$0.title, $0.kicker] + ($0.room?.authors ?? [])).joined(separator: " ")), body: Self.fold($0.body))) },
                           uniquingKeysWith: { a, _ in a })
     }
 
-    /// Read the year's stories from the website, unless that was done in the last ten minutes (or `force`).
+    /// Read Newsroom's stories, and the year's from the website unless that was done in the last ten minutes (or `force`).
     @MainActor
     func refresh(force: Bool = false) async {
+        guard !loading else { return }
+        let before = Newsroom.shared.stories
+        try? await Newsroom.shared.refresh()
+        if Newsroom.shared.stories != before || entries.isEmpty { set(website) }
         guard !loading, PolyWeb.enabled else { return }
-        if !force, let u = updated, Date().timeIntervalSince(u) < 600, !entries.isEmpty { return }
+        if !force, let u = updated, Date().timeIntervalSince(u) < 600, !website.isEmpty { return }
         loading = true
         defer { loading = false }
         do {
@@ -134,7 +153,7 @@ final class WebIndex {
         let phrase = Self.fold(query)
         var scored: [(Double, Int)] = []
         for (n, e) in entries.enumerated() {
-            guard let k = keys[e.slug] else { continue }
+            guard let k = keys[e.id] else { continue }
             var head = 0.0, hit = 0
             for w in q {
                 let best = k.words.reduce(0.0) { max($0, Self.closeness(w, $1)) }

@@ -72,7 +72,7 @@ struct TypesetApp: App {
                     Button("Add Article from Link…") { store.addFromLinkPrompt() }
                         .keyboardShortcut("l")
                         .disabled(store.webWork != nil)
-                    Button("Sync Stories with Website") { store.updateFromWebsite() }
+                    Button("Sync Stories") { store.updateFromWebsite() }
                         .keyboardShortcut("u", modifiers: [.command, .shift])
                         .disabled(store.syncing || store.issue.articles.isEmpty)
                 }

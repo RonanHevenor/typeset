@@ -25,6 +25,12 @@ enum SelfTest {
         }
         let fm = FileManager.default
         let data = URL(fileURLWithPath: dir)
+        if CommandLine.arguments.contains("--web") {           // only the website's and Newsroom's, which take a moment
+            webChecks(data: data) { check($0, $1, $2) }
+            searchChecks(store: IssueStore()) { check($0, $1, $2) }
+            stepChecks(store: IssueStore()) { check($0, $1, $2) }
+            return failures == 0 ? 0 : 1
+        }
         try? fm.removeItem(at: data.appendingPathComponent("issue.json"))
 
         // 1. an unreadable issue.json is kept aside, not overwritten, and reported
@@ -372,6 +378,8 @@ enum SelfTest {
         }
 
         webChecks(data: data) { check($0, $1, $2) }                       // SelfTest+web.swift (reading a story from the website)
+        searchChecks(store: IssueStore()) { check($0, $1, $2) }           // and the search that finds one
+        stepChecks(store: IssueStore()) { check($0, $1, $2) }             // and the three steps
         files(check, data: data)
         components(check, store: store, data: data)                       // SelfTest+components.swift
         // 14. canvas interaction (phase 2): the hit test and the pointer state machine, in SelfTest+canvas.swift

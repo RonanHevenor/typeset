@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Reading a story from the website, checked offline: a made-up article as the site's API gives it and a made-up
 /// page, with every kind of thing a story's body holds. (GALLEY_WEB=1 in SelfTest.swift reads a real one.)
@@ -85,6 +86,20 @@ extension SelfTest {
                 && bare.leftOut.contains("the byline") && bare.leftOut.contains("the credit for 5 photos"),
               bare.author + " | " + bare.leftOut.joined(separator: "; "))
 
+        // a story from Newsroom, as its server gives it: the fields themselves, no page read
+        let given = #"{"project":"abcdefghijkl","page":"mnopqrstuvwx","title":"A \"new\" dorm","private":false,"kicker":"Campus","section":"Sports","lead":"f2","live":"/sports/2026/12/a-new-dorm","authors":["Ava Brook","Sam Rivera"],"rev":3,"hash":"h","graphs":1,"paragraphs":[[{"text":"It ","bold":false,"italic":false},{"text":"opened","bold":false,"italic":true},{"text":" 2*3","bold":false,"italic":false}],[],[{"text":"Later","bold":true,"italic":false}]],"photos":[{"id":"f1","name":"a.jpg","type":"image/jpeg","caption":"One","credit":"Lee Park","sha":"1111111122"},{"id":"f2","name":"b","type":"image/png","caption":"Two","credit":"","sha":"2222222233"}]}"#
+        let api = CloudAPI(server: URL(string: "http://127.0.0.1:1/typeset")!, token: nil)
+        let room = try? JSONDecoder().decode(Newsroom.Whole.self, from: Data(given.utf8)).story(api)
+        check("a story from Newsroom comes from its own fields, the lead photo first",
+              room?.desk == .sports && room?.author == "Ava Brook and Sam Rivera" && room?.kicker == "Campus" && room?.headline == "A “new” dorm"
+                && room?.body == ["It *opened* 2\\*3", "**Later**"] && room?.photos.map(\.filename) == ["b.png", "a.jpg"] && room?.photos.map(\.caption) == ["Two", "One"]
+                && PolyWeb.slug(in: room?.page?.absoluteString ?? "") == "a-new-dorm" && room?.leftOut == ["1 graph"] && room?.origin?.rev == 3, "\(room?.body ?? [])")
+        if let w = room?.photos.last {
+            check("its picture is known again as it came, and as the website has it, and another of its name isn't it",
+                  PolyWeb.matches(Photo(path: "/x/11111111-a.jpg"), w) && PolyWeb.matches(Photo(path: "/x/1A2B3C4D-a-f1.jpg"), w) && !PolyWeb.matches(Photo(path: "/x/1A2B3C4D-a.jpg"), w))
+        }
+        check("an article's words come to what the browser says they do", Newsroom.mark(["A “b” \"c\" / d\\*", "é"]) == "adec540278566560d07e7dd964585d2a1dee09f6")
+
         // pictures
         let fm = FileManager.default
         let dir = data.appendingPathComponent("WebTest", isDirectory: true)
@@ -121,6 +136,73 @@ extension SelfTest {
                 && line == "2 of the story's 3 photos couldn't be downloaded (photo.jpg, gone.jpg).",
               "\(got.photos.count) kept, \(got.missed.count) missed: \(line)")
         try? fm.removeItem(at: dir)
+    }
+
+    /// The window shows the step the switcher says, on every way round, and changing it edits and saves nothing.
+    @MainActor
+    static func stepChecks(store: IssueStore, _ report: (String, Bool, String) -> Void) {
+        let view = NSHostingView(rootView: ContentView().environment(store))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFront(nil)
+        func slide(in v: NSView) -> SlideView? { (v as? SlideView) ?? v.subviews.lazy.compactMap { slide(in: $0) }.first }
+        func wait(_ t: Double) { RunLoop.main.run(until: Date().addingTimeInterval(t)) }
+        wait(1)
+        store.saveNow()
+        let saved = try? Data(contentsOf: IssueStore.saveURL), digest = store.currentDigest(), undoable = store.issue
+        var wrong: [String] = []
+        let round: [Stage] = [.priority, .stories, .pages, .priority, .pages, .stories, .priority]
+        for pause in [1.5, 0.05] {
+            for step in round {
+                store.turn(to: step)
+                wait(pause)
+                if pause > 1, slide(in: view)?.shown != step { wrong.append("\(step.title) showed \(slide(in: view)?.shown?.title ?? "nothing")") }
+            }
+            wait(1.5)
+            if slide(in: view)?.shown != round.last { wrong.append("after a quick run") }
+            if slide(in: view)?.sliding != false { wrong.append("the picture stayed") }
+        }
+        report("the window shows the step the switcher says", wrong.isEmpty, wrong.joined(separator: ", "))
+        var now = store.issue; now.stage = undoable.stage
+        report("changing the step edits and saves nothing", now == undoable && store.currentDigest() == digest && (try? Data(contentsOf: IssueStore.saveURL)) == saved, "")
+        window.close()
+    }
+
+    /// The newest stories open under the search when it's clicked, and never because the window put the caret there.
+    @MainActor
+    static func searchChecks(store: IssueStore, _ report: (String, Bool, String) -> Void) {
+        // stories to find, before the index is first asked for
+        let file = IssueStore.supportDir.appendingPathComponent("website-stories.json")
+        if !FileManager.default.fileExists(atPath: file.path) {
+            let some = (1...9).map { n in #"{"slug":"s\#(n)","section":"news","published":"2026-10-0\#(n)T12:00:00.000Z","title":"Story \#(n)","kicker":"","body":"Words"}"# }.joined(separator: ",")
+            try? Data(#"{"updated":"2026-10-10T12:00:00Z","entries":[\#(some)]}"#.utf8).write(to: file)
+        }
+        let view = NSHostingView(rootView: AddStoriesBar().environment(store).frame(width: 1000))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 600))
+        window.contentView?.addSubview(view)
+        func settle() -> CGFloat { RunLoop.main.run(until: Date().addingTimeInterval(0.4)); view.frame.size = view.fittingSize; return view.fittingSize.height }
+        func click(_ p: NSPoint) {
+            for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {       // the up first, waiting, so nothing tracks for ever
+                if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { type == .leftMouseUp ? NSApp.postEvent(e, atStart: false) : NSApp.sendEvent(e) }
+            }
+        }
+        window.orderFront(nil)
+        let shut = settle()
+        func field(in v: NSView) -> NSTextField? { (v as? NSTextField) ?? v.subviews.lazy.compactMap { field(in: $0) }.first }
+        let f = field(in: view)
+        window.makeFirstResponder(f)
+        let focused = settle()
+        if let f { click(f.convert(NSPoint(x: 20, y: f.bounds.midY), to: nil)) }
+        let open = settle()
+        click(NSPoint(x: 500, y: 60))
+        let after = settle()
+        report("the newest stories open under the search on a click, not on focus, and a click elsewhere shuts them",
+               f != nil && !WebIndex.shared.entries.isEmpty && focused == shut && open > shut + 60 && after == shut, "\(shut) \(focused) \(open) \(after), \(WebIndex.shared.entries.count) stories")
+        window.close()
     }
 
     private static func text(_ s: String, _ format: Int = 0) -> String {

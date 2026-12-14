@@ -33,11 +33,15 @@ enum PolyWeb {
         /// The staff the site credits (their numbers; the API keeps their names private) and the name typed in instead.
         var staff: [Int] = []
         var writeIn = ""
+        /// In Newsroom: the picture's own id there and its checksum.
+        var file: String? = nil
+        var sha: String? = nil
     }
 
     /// One story as the website has it.
     struct Story: Sendable {
-        var page: URL
+        /// Its page there; nil for a story in Newsroom that isn't published.
+        var page: URL?
         var desk: Desk
         var headline: String
         var kicker: String
@@ -47,6 +51,8 @@ enum PolyWeb {
         var photos: [WebPhoto]
         /// What the story has on the website that didn't come with it ("1 graph", "the credit for 2 photos").
         var leftOut: [String] = []
+        /// The story in Newsroom this was read from, when it was.
+        var origin: Newsroom.Origin? = nil
     }
 
     /// A picture that couldn't be downloaded, and why.
@@ -105,7 +111,7 @@ enum PolyWeb {
         guard let doc = found else { throw Failure.notFound("That story") }
         var draft = read(doc)
         // the page: staff names for the byline and the credits, and the byline titles
-        let html = page ? ((try? await text(draft.story.page)) ?? "") : ""
+        let html = page ? ((try? await text(draft.story.page!)) ?? "") : ""
         fill(&draft, from: html)
         // a name the page didn't give is asked of that person's staff page
         var names: [Int: String] = [:]
@@ -138,11 +144,12 @@ enum PolyWeb {
                 out.append(p); continue
             }
             do {
-                let (data, _) = try await fetch(w.url)
+                let data = w.file == nil ? try await fetch(w.url).0 : try await Newsroom.data(w.url)
                 guard let kind = imageType(data) else { throw Failure.unreadable(w.filename) }
                 var name = localName(w)
                 if !namesPicture(name), let ext = UTType(kind)?.preferredFilenameExtension { name += "." + ext }
-                let dest = dir.appendingPathComponent(UUID().uuidString.prefix(8) + "-" + name)
+                // one from Newsroom is named for what's in it, as Typeset in the browser names it
+                let dest = dir.appendingPathComponent((w.sha?.prefix(8) ?? UUID().uuidString.prefix(8)) + "-" + name)
                 try data.write(to: dest, options: .atomic)
                 out.append(Photo(path: dest.path, caption: w.caption, credit: w.credit))
             } catch {
@@ -169,7 +176,7 @@ enum PolyWeb {
     /// what the website has that Typeset can't bring ("Not brought in from the website: 1 graph."). Nil when whole.
     static func shortfall(_ story: Story, missed: [Missed]) -> String? {
         var lines = [report(missed, of: story.photos.count)].compactMap { $0 }
-        if !story.leftOut.isEmpty { lines.append("Not brought in from the website: " + story.leftOut.joined(separator: ", ") + ".") }
+        if !story.leftOut.isEmpty { lines.append("Not brought in: " + story.leftOut.joined(separator: ", ") + ".") }
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
 
@@ -178,6 +185,10 @@ enum PolyWeb {
     static func matches(_ p: Photo, _ w: WebPhoto) -> Bool {
         let stored = URL(fileURLWithPath: p.path).lastPathComponent
         let name = localName(w)
+        if let sha = w.sha {
+            // the same picture from Newsroom, or as it was sent to the website from there ("lead-FILE.jpg")
+            return stored == sha.prefix(8) + "-" + name || w.file.map { stored.contains("-\($0).") } == true
+        }
         func same(_ a: String) -> Bool {
             a == name || (!namesPicture(name) && (a as NSString).deletingPathExtension == name)
         }
@@ -455,7 +466,7 @@ enum PolyWeb {
 
     /// "Ava Brook", "Ava Brook and Sam Rivera", "Ava Brook, Sam Rivera and Lee Park". Each name is kept whole,
     /// commas and all (a guest writer's "Jo Hale, Class of 2020" is one name).
-    private static func byline(_ names: [String]) -> String {
+    static func byline(_ names: [String]) -> String {
         let names = names.map { SmartPaste.clean($0) }.filter { !$0.isEmpty }
         switch names.count {
         case 0: return ""
@@ -782,7 +793,7 @@ enum PolyWeb {
         return distinct.count == 1 ? distinct[0] : distinct.joined(separator: " and ")
     }
 
-    private static func normalized(_ s: String) -> String {
+    static func normalized(_ s: String) -> String {
         Markup.plain(s).lowercased()
             .replacingOccurrences(of: "’", with: "'")
             .replacingOccurrences(of: #"[^a-z0-9]+"#, with: " ", options: .regularExpression)

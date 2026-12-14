@@ -21,7 +21,7 @@ struct ContentView: View {
                 case .pages: PagesScreen()
                 }
             }
-            .overlay { StepSlideHost() }           // takes clicks only while a picture stands in for a step (SlideView.hitTest)
+            .overlay { StepSlideHost(stage: stage) }           // takes clicks only while a picture stands in for a step (SlideView.hitTest)
             .clipped()
         }
         .overlay { if Splash.shared.showing { SplashView(splash: Splash.shared) } }
@@ -121,7 +121,7 @@ struct AddStoryMenu: View {
 }
 
 /// The window's two panes: a sidebar the app keeps itself and whatever is beside it. The sidebar is as wide as it
-/// was last dragged on this step (each step has its own width), and Reset Layout puts it back. It's shown or hidden
+/// was last dragged (Setup and Edit have one width between them, Compose its own), and Reset Layout puts it back. It's shown or hidden
 /// by the window's own button, so it can't be dragged shut and lost.
 struct SidebarSplit<Sidebar: View, Detail: View>: View {
     @Environment(IssueStore.self) private var store
@@ -176,7 +176,7 @@ struct SidebarToggle: View {
 struct PriorityToolbar: ToolbarContent {
     @Environment(IssueStore.self) private var store
     var body: some ToolbarContent {
-        if PolyWeb.enabled {
+        if PolyWeb.enabled || Newsroom.ready {
             ToolbarItemGroup(placement: .primaryAction) {
                 if store.syncing {
                     Button { store.stopSync() } label: {
@@ -189,13 +189,13 @@ struct PriorityToolbar: ToolbarContent {
                     }
                     .quiet()
                     .disabled(store.issue.articles.isEmpty)
-                    .help("Look every story up on poly.rpi.edu and mark what differs; nothing changes")
+                    .help("Check every story")
                     Button { store.syncStories(apply: true) } label: {
                         Label("Sync", systemImage: "arrow.triangle.2.circlepath").labelStyle(.titleAndIcon)
                     }
                     .prominent()
                     .disabled(store.issue.articles.isEmpty || store.allTicks() == false)
-                    .help("Take the ticked parts from poly.rpi.edu (⇧⌘U)")
+                    .help("Sync (⇧⌘U)")
                 }
             }
         }
@@ -275,7 +275,7 @@ struct StoriesView: View {
 
     var body: some View {
         @Bindable var store = store
-        SidebarSplit(name: "stories", ideal: 300, range: 240...420) {
+        SidebarSplit(name: "sidebar", ideal: 280, range: 220...400) {
             SidebarView()
         } detail: {
             if let i = store.selectedIndex {
@@ -448,6 +448,7 @@ struct IssueMasthead: View {
         .padding(.horizontal, 18)
         .padding(.top, 6)
         .padding(.bottom, 12)
+        .background(Masthead())
         .popover(isPresented: $editing, arrowEdge: .bottom) { IssueDetailsForm().padding(16).frame(width: 300) }
         .help("Issue details")
     }

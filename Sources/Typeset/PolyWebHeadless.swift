@@ -19,7 +19,8 @@ extension PolyWeb {
             status.value = await run(link, asJSON: asJSON, photos: folder, page: page)
             done.signal()
         }
-        done.wait()
+        // what Newsroom has is kept on the main thread, so that goes on running while this waits
+        while done.wait(timeout: .now()) == .timedOut { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
         return status.value
     }
 
@@ -29,16 +30,26 @@ extension PolyWeb {
         var out: [String: Any] = [:]
         var status: Int32 = 0
         do {
-            var slug = PolyWeb.slug(in: link)
-            if slug == nil { slug = try await PolyWeb.slug(forHeadline: link) }
-            guard let slug else { throw Failure.notFound("A story with that headline") }
-            let s = try await story(slug: slug, page: page)
-            out = ["slug": slug, "page": s.page.absoluteString, "desk": s.desk.rawValue, "kicker": s.kicker, "headline": s.headline,
+            // Newsroom first, when Cloud Sync is signed in, as Add and Sync do
+            var asked = Article(); asked.headline = link
+            if PolyWeb.slug(in: link) != nil { asked.source = link }
+            if Newsroom.ready { try await Newsroom.shared.refresh() }
+            let s: Story
+            if let project = Newsroom.shared.story(for: asked, file: nil) {
+                s = try await Newsroom.story(project)
+            } else {
+                var slug = PolyWeb.slug(in: link)
+                if slug == nil { slug = try await PolyWeb.slug(forHeadline: link) }
+                guard let slug else { throw Failure.notFound("A story with that headline") }
+                s = try await story(slug: slug, page: page)
+            }
+            out = ["from": s.origin == nil ? "website" : "newsroom", "project": s.origin?.project ?? "", "mark": Newsroom.mark(s.body), "slug": s.page?.lastPathComponent ?? "", "page": (s.page?.absoluteString ?? ""), "desk": s.desk.rawValue, "kicker": s.kicker, "headline": s.headline,
                    "author": s.author, "authorTitle": s.authorTitle, "body": s.body, "leftOut": s.leftOut,
                    "photos": s.photos.map { ["url": $0.url.absoluteString, "filename": $0.filename, "caption": $0.caption,
                                              "credit": $0.credit, "media": $0.media as Any? ?? NSNull()] as [String: Any] }]
             if !asJSON {
-                print("page      \(s.page.absoluteString)\ndesk      \(s.desk.rawValue)\nkicker    \(s.kicker)\nheadline  \(s.headline)")
+                print("from      \(s.origin == nil ? "website" : "newsroom")")
+                print("page      \((s.page?.absoluteString ?? ""))\ndesk      \(s.desk.rawValue)\nkicker    \(s.kicker)\nheadline  \(s.headline)")
                 print("byline    \(s.author) — \(s.authorTitle)\nbody      \(s.body.count) paragraphs, \(s.body.joined(separator: " ").split(separator: " ").count) words")
                 for p in s.photos { print("photo     \(p.filename) | \(p.caption) | \(p.credit)") }
                 for l in s.leftOut { print("left out  \(l)") }

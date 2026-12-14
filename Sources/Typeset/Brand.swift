@@ -198,7 +198,6 @@ struct SwitcherTile: NSViewRepresentable {
                 a.duration = min(a.settlingDuration, 0.5)
                 layer.add(a, forKey: "move")
             }
-            CATransaction.flush()
         }
     }
 }

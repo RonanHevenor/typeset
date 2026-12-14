@@ -6,19 +6,7 @@ import UniformTypeIdentifiers
 /// The issue being assembled. Autosaves to ~/Library/Application Support/Typeset/issue.json.
 @Observable
 final class IssueStore {
-    var issue = Issue() {
-        willSet {
-            // which way the window slides when the step changes: on towards Compose, or back
-            guard newValue.stage != issue.stage else { return }
-            let order = Stage.allCases
-            stepForward = (order.firstIndex(of: newValue.stage) ?? 0) >= (order.firstIndex(of: issue.stage) ?? 0)
-            if !document.isTemplate {
-                SwitcherTile.TileView.current?.move(to: order.firstIndex(of: newValue.stage) ?? 0)
-                StepSlide.shared.begin(from: issue.stage, to: newValue.stage, forward: stepForward)
-            }
-        }
-    }
-    @ObservationIgnored var stepForward = true
+    var issue = Issue()
     var selection: Article.ID?
     var search = ""
     /// The paper's staff, from setup (Setup.swift).
@@ -54,7 +42,7 @@ final class IssueStore {
         restoreDocument()
         // a save still waiting when the app quits is written before it goes
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.flushSave(); self?.saveFileNow() }
+            MainActor.assumeIsolated { self?.flushSave(); self?.saveStep(); self?.saveFileNow() }
         }
         composer.onLostDrag = { [weak self] in
             DispatchQueue.main.async { self?.recoverLostDrag() }
@@ -135,8 +123,15 @@ final class IssueStore {
         saveNow()
     }
 
+    /// The step the window was left on, when nothing else is waiting to be saved.
+    private func saveStep() {
+        if stepMoved, let data = try? Self.encoder().encode(issue) { try? data.write(to: Self.saveURL, options: .atomic) }
+        stepMoved = false
+    }
+
     func saveNow() {
-        if let data = try? Self.encoder().encode(issue) { try? data.write(to: Self.saveURL, options: .atomic); noteWorkingCopy(data) }
+        stepMoved = false
+        if let data = try? Self.encoder().encode(issue) { try? data.write(to: Self.saveURL, options: .atomic); noteWorkingCopy() }
         recordHistory()
         // the sync box says Saving until the syncing has had time to take over
         CloudSync.shared.localSave = .saving
@@ -208,7 +203,7 @@ final class IssueStore {
         a.desk = desk ?? currentDesk
         issue.articles.append(a)
         selection = a.id
-        if issue.stage == .priority, !isEditingTemplate { issue.stage = .stories }      // a new story is written in Edit
+        if issue.stage == .priority, !isEditingTemplate { turn(to: .stories) }      // a new story is written in Edit
         scheduleSave()
     }
 
@@ -232,7 +227,6 @@ final class IssueStore {
     func addFromLinkPrompt() {
         let alert = NSAlert()
         alert.messageText = "Add Article from Link"
-        alert.informativeText = "A story on poly.rpi.edu. Its text, byline and photos are read from the website."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
         field.placeholderString = "https://poly.rpi.edu/news/2026/10/…"
         if let clip = NSPasteboard.general.string(forType: .string), PolyWeb.slug(in: clip) != nil {
@@ -254,11 +248,31 @@ final class IssueStore {
             tell("That story is already in the issue", "Sync brings it up to date.")
             return
         }
+        add { [self] in
+            await askNewsroom()
+            if let known = Newsroom.shared.published(at: slug) { return try await Newsroom.story(known.id) }
+            return try await PolyWeb.story(slug: slug)
+        }
+    }
+
+    /// A story from Newsroom, published or not.
+    func addFromNewsroom(_ project: String) {
+        guard webWork == nil else { NSSound.beep(); return }
+        if let there = issue.articles.first(where: { Newsroom.shared.story(for: $0, file: cloudFile) == project }) {
+            selection = there.id
+            tell("That story is already in the issue", "Sync brings it up to date.")
+            return
+        }
+        add { try await Newsroom.story(project) }
+    }
+
+    private func add(_ read: @escaping @MainActor () async throws -> PolyWeb.Story) {
         webWork = "Reading the story…"
         Task { @MainActor in
             defer { webWork = nil }
             do {
-                let story = try await PolyWeb.story(slug: slug)
+                let story = try await read()
+                if let o = story.origin, !Newsroom.shared.mayOpen(o) { return }
                 webWork = story.photos.isEmpty ? webWork : "Downloading photos…"
                 var a = Article()
                 a.desk = story.desk
@@ -267,12 +281,13 @@ final class IssueStore {
                 a.author = story.author
                 a.authorTitle = story.authorTitle
                 a.body = story.body
-                a.source = story.page.absoluteString
+                a.source = story.page?.absoluteString ?? ""
                 let pictures = await PolyWeb.pictures(story.photos, into: Self.mediaDir, keeping: [])
                 a.photos = pictures.photos
                 issue.articles.append(a)
                 selection = a.id
                 scheduleSave()
+                tie(a, to: story)
                 if let short = PolyWeb.shortfall(story, missed: pictures.missed) { tell("The story came in short", short) }
             } catch {
                 tell("Couldn't add that story", error)
@@ -290,7 +305,7 @@ final class IssueStore {
     var clipboard: ClipboardFind?
     @ObservationIgnored var clipboardSeen = -1
 
-    /// The menu's Sync Stories with Website: the Sync & Priority step, syncing what's ticked there.
+    /// The menu's Sync Stories: the Sync & Priority step, syncing what's ticked there.
     func updateFromWebsite() {
         guard !issue.articles.isEmpty else { NSSound.beep(); return }
         if issue.stage != .priority { go(to: .priority) }
@@ -433,8 +448,7 @@ final class IssueStore {
         leaveInPlace()
         search = ""
         selection = id
-        issue.stage = .stories
-        scheduleSave()
+        turn(to: .stories)
     }
 
     /// The Pages step, at this story's first block, selected.
@@ -442,10 +456,9 @@ final class IssueStore {
         guard let l = issue.layout else { return }
         for (i, p) in l.pages.enumerated() {
             if let b = p.readingOrder.first(where: { $0.article == id }) {
-                issue.stage = .pages
+                turn(to: .pages)
                 focusedPage = i
                 if !p.locked { canvasSelection = .block(b.id) }
-                scheduleSave()
                 return
             }
         }
@@ -513,10 +526,39 @@ final class IssueStore {
         return out
     }
 
+    /// Changes the step, with the window sliding to it. The slide begins before the issue changes, not from the
+    /// issue's own `willSet`: it photographs the window, which makes SwiftUI bring the window up to date there and
+    /// then, and in the middle of the change that was with the old step, which then stayed under the new one's name.
+    func turn(to stage: Stage) {
+        guard stage != issue.stage else { return }
+        if !document.isTemplate {
+            let order = Stage.allCases, now = order.firstIndex(of: issue.stage) ?? 0, next = order.firstIndex(of: stage) ?? 0
+            StepSlide.shared.begin(from: issue.stage, to: stage, forward: next >= now) { SwitcherTile.TileView.current?.move(to: next) }
+        }
+        issue.stage = stage
+        stepMoved = true
+        warmPages()
+    }
+
+    /// The step isn't part of the work: changing it saves nothing and leaves the issue unedited (`currentDigest`). It
+    /// goes with the next save, or as the app quits.
+    @ObservationIgnored private var stepMoved = false
+    @ObservationIgnored private var warming: Task<Void, Never>?
+
+    /// Once it's quiet: the pages set for the stories as they now stand, so Compose opens at once. Only in the app
+    /// (a background worker), and never while typing.
+    private func warmPages() {
+        warming?.cancel()
+        warming = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1400))
+            guard !Task.isCancelled, let self, self.composer.worker != nil, self.issue.stage != .pages, self.issue.layout != nil else { return }
+            _ = self.displayPages
+        }
+    }
+
     func go(to stage: Stage) {
         if stage == .pages, issue.paperNotGenerated { generate(); return }
-        issue.stage = stage
-        scheduleSave()
+        turn(to: stage)
     }
 
     /// The next step: from Sync & Priority to Edit, from Edit to Compose (which makes the paper if there isn't one).
@@ -533,7 +575,7 @@ final class IssueStore {
         edit("Generate Paper") {
             issue.generateLayout(composer: composer, seed: UInt64.random(in: 1...UInt64.max))
         }
-        issue.stage = .pages
+        turn(to: .pages)
         canvasSelection = nil
         focusedPage = 0
     }

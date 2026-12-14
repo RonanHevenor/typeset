@@ -22,6 +22,7 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
 
 - Always point `GALLEY_DATA_DIR` at a scratch folder for test runs and headless runs. Without it the app reads and
   writes the real `~/Library/Application Support/Typeset`.
+- `--selftest --web` runs only the checks of reading and finding stories (a few seconds).
 - `--selftest` needs a seed issue (`Resources/Private/seed-issue.json` and `SeedMedia/`), which isn't in the
   repository. Without one it exits 2 with a message. On the maintainer's seed, 7 checks under "make" / "make
   fixes" / the front-page Header fail on `main` already, and the "Make Component on each page" check varies from
@@ -52,9 +53,12 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
     change that reaches a locked page. `SelfTest+lock.swift` checks both.
   - The three steps (`Stage`, Layout.swift): Setup (`.priority`, PriorityScreen.swift: the issue manager down the
     side, Sync & Priority beside it), Edit (`.stories`), Compose (`.pages`). The raw values are what issue files
-    hold; `Stage.allCases` is the order shown. `StepSlide.swift` slides between them with pictures of the two
-    steps, not the live views: a step seen before slides in at once from its kept picture while the step itself
-    is built underneath; a click in that gap greys and dims the picture under the word Loading.
+    hold; `Stage.allCases` is the order shown. `StepSlide.swift` moves between them with
+    pictures, starting at the click together with the switcher's tile: to and from Compose one slides off as the
+    next slides on; Setup and Edit, whose sidebar is the same, fade over with the masthead left still. The step
+    gone to is a grey picture of how it last looked until it is drawn, then in colour. Change the step with
+    `IssueStore.turn(to:)`, never `issue.stage =`: the window must be photographed before the issue changes. The
+    step is no part of the work: changing it saves nothing and leaves the issue unedited (`currentDigest`).
   - Undo: every change to the issue is a step (`recordHistory`, Store.swift, taken when the working copy is
     saved); changes that register their own step set `historyBase` so they aren't counted twice. Each text field
     has its own typing history (`Coordinator.typing`).
@@ -82,7 +86,10 @@ GALLEY_DATA_DIR=<scratch dir> build/Typeset.app/Contents/MacOS/Typeset --selftes
   - A subhead is a body paragraph that is bold from end to end (`Markup.isSubhead`): the editor, the composer and
     the InDesign export set it flush left.
   - Sync (`Store+Sync.swift`): the table of stories by parts, what's ticked (`syncParts`), the live check and the
-    sync. `WebIndex.swift`: the last year of the website's stories kept on the Mac, and its fuzzy search.
+    sync. A story is looked up in Newsroom first (`Newsroom.swift`: its own fields, with Cloud Sync's sign-in), by the
+    one it came from, its link, then its headline; the website is read only for one Newsroom doesn't have. Which
+    article is which story is kept on the server (`/secure/place`), so the browser's Typeset follows the same ones.
+    `WebIndex.swift`: Newsroom's stories and the last year of the website's as one list, and its fuzzy search.
   - The look (`Brand.swift`, `Theme.ink` / `onInk` / `ground` / `raised`): white on black, always dark. Backgrounds
     are black; `raised` is for the bar along the bottom, which runs the whole width of the window. Colour in
     the chrome only where it means something (red a problem, orange pending or differing, green done).

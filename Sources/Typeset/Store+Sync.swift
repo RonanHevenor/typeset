@@ -1,6 +1,6 @@
 import AppKit
 
-/// The parts of a story that can be taken from the website, each a column of the Sync & Priority table.
+/// The parts of a story that can be synced, each a column of the Sync & Priority table.
 enum SyncPart: String, CaseIterable, Identifiable, Hashable {
     case headline, kicker, author, authorTitle, text, photos, captions
     var id: String { rawValue }
@@ -10,12 +10,12 @@ enum SyncPart: String, CaseIterable, Identifiable, Hashable {
         case .text: "Text"; case .photos: "Photos"; case .captions: "Captions"
         }
     }
-    /// What a story takes from the website unless it's unticked. The headline and kicker are written for print,
+    /// What a story takes in a sync unless it's unticked. The headline and kicker are written for print,
     /// so they start unticked.
     static let usual: Set<SyncPart> = [.author, .authorTitle, .text, .photos, .captions]
 }
 
-/// Where a story stands against the website, as the Sync & Priority step shows it.
+/// Where a story stands against Newsroom (or the website, for one Newsroom doesn't have), as the Sync & Priority step shows it.
 enum SyncState {
     /// In line to be looked up.
     case waiting
@@ -23,7 +23,7 @@ enum SyncState {
     /// Found. `differs`: the parts where the website has something else, with a word on what ("+42 words", "2 new").
     /// `applied`: the parts just taken from the website. `note`: what didn't arrive (a photo that wouldn't download).
     case found(story: PolyWeb.Story, differs: [SyncPart: String], applied: Set<SyncPart>, note: String?)
-    /// No story on the website has its link or its headline.
+    /// No story in Newsroom or on the website has its link or its headline.
     case missing
     case failed(String)
     case updating
@@ -33,8 +33,8 @@ enum SyncState {
     var applied: Set<SyncPart> { if case .found(_, _, let a, _) = self { a } else { [] } }
 }
 
-/// Sync: every ticked story is looked up on the website, one row at a time as you watch, and its ticked parts are
-/// taken from the site. Check does the looking up alone and marks what differs.
+/// Sync: every ticked story is looked up in Newsroom, and on the website if it isn't there, one row at a time as you
+/// watch, and its ticked parts are taken. Check does the looking up alone and marks what differs.
 extension IssueStore {
     /// The parts where the website has something a sync would bring in: the same comparisons `apply` makes.
     static func differences(_ a: Article, _ s: PolyWeb.Story) -> [SyncPart: String] {
@@ -130,13 +130,14 @@ extension IssueStore {
         for id in ids { sync[id] = .waiting }
         let before = issue.articles
         syncTask = Task { @MainActor [weak self] in
+            await self?.askNewsroom()
             var next = 0
             await withTaskGroup(of: Void.self) { group in
                 func start() {
                     guard next < ids.count else { return }
                     let id = ids[next]; next += 1
                     group.addTask { @MainActor in
-                        await self?.check(id)
+                        await self?.check(id, alone: false)
                         if apply, !Task.isCancelled { await self?.apply(id) }
                     }
                 }
@@ -149,7 +150,7 @@ extension IssueStore {
             guard let self else { return }
             for id in ids where self.sync[id]?.isBusy == true { self.sync[id] = nil }     // stopped before its turn
             if apply, self.issue.articles != before {
-                self.registerArticlesUndo(before, self.issue.articles, "Sync with Website")
+                self.registerArticlesUndo(before, self.issue.articles, "Sync Stories")
                 self.scheduleSave()
             }
             self.syncing = false
@@ -159,25 +160,63 @@ extension IssueStore {
 
     func stopSync() { syncTask?.cancel() }
 
-    /// One story against the website.
-    func check(_ id: Article.ID) async {
+    /// The open issue's id on the server, which Newsroom's ties go by.
+    var cloudFile: String? { (fileURL?.standardizedFileURL.path).flatMap { CloudSync.shared.ledger.files[$0]?.id } }
+
+    /// Newsroom's stories and which of them this issue has, as they are now. Whether it answered.
+    @MainActor @discardableResult
+    func askNewsroom() async -> Bool {
+        guard Newsroom.ready else { return false }
+        do {
+            try await Newsroom.shared.refresh()
+            try await Newsroom.shared.follow(issue.articles)
+            return true
+        } catch { return false }
+    }
+
+    /// Whether a story has been written on in Newsroom since its words came into the issue.
+    func isNewer(_ a: Article) -> Bool { Newsroom.shared.tie(a, file: cloudFile).map { $0.hash != $0.now.hash } ?? false }
+
+    /// The words of an article are this version of a story in Newsroom: the two are tied.
+    @MainActor
+    func tie(_ a: Article, to story: PolyWeb.Story, newer: Bool = false) {
+        guard let o = story.origin, a.body == story.body else { return }
+        Newsroom.shared.remember(a, is: o, file: cloudFile, newer: newer)
+    }
+
+    /// One story against Newsroom, or the website when Newsroom doesn't have it. `alone`: not part of a run, which
+    /// has asked Newsroom for its stories already.
+    @MainActor
+    func check(_ id: Article.ID, alone: Bool = true) async {
         guard let a = article(id) else { sync[id] = nil; return }
         if Task.isCancelled { return }
         sync[id] = .checking
+        if alone { await askNewsroom() }
         do {
-            var slug = PolyWeb.slug(in: a.source)
-            if slug == nil { slug = try await PolyWeb.slug(forHeadline: a.headline) }
-            guard let slug else { sync[id] = .missing; return }
-            let story = try await PolyWeb.story(slug: slug)
+            let story: PolyWeb.Story
+            if let project = Newsroom.shared.story(for: a, file: cloudFile) {
+                story = try await Newsroom.story(project, page: Newsroom.shared.tie(a, file: cloudFile)?.page)
+            } else if let why = Newsroom.shared.problem, Newsroom.ready {
+                sync[id] = .failed(why); return          // it may well be there: nothing older is taken in its place
+            } else {
+                guard PolyWeb.enabled else { sync[id] = .missing; return }
+                var slug = PolyWeb.slug(in: a.source)
+                if slug == nil { slug = try await PolyWeb.slug(forHeadline: a.headline) }
+                guard let slug else { sync[id] = .missing; return }
+                story = try await PolyWeb.story(slug: slug)
+            }
             guard let i = issue.articles.firstIndex(where: { $0.id == id }) else { sync[id] = nil; return }      // deleted meanwhile
             // found by its headline: it keeps the link, so the next check goes straight to it
-            if issue.articles[i].source != story.page.absoluteString {
-                issue.articles[i].source = story.page.absoluteString
+            if let page = story.page, issue.articles[i].source != page.absoluteString {
+                issue.articles[i].source = page.absoluteString
                 scheduleSave()
             }
+            tie(issue.articles[i], to: story)
             sync[id] = .found(story: story, differs: Self.differences(issue.articles[i], story), applied: [], note: nil)
         } catch is CancellationError {
             sync[id] = nil
+        } catch let e as CloudFailure {
+            sync[id] = Task.isCancelled ? nil : .failed(e.reason)
         } catch let e as PolyWeb.Failure {
             if case .notFound = e { sync[id] = .missing } else { sync[id] = .failed(e.errorDescription ?? "Couldn't be read") }
         } catch {
@@ -185,11 +224,13 @@ extension IssueStore {
         }
     }
 
-    /// Take a found story's ticked parts from the website. Its desk, pull quote and place on the pages stay.
+    /// Take a found story's ticked parts. Its desk, pull quote and place on the pages stay.
+    @MainActor
     func apply(_ id: Article.ID) async {
         guard case .found(let story, let differs, _, _)? = sync[id], let a = article(id) else { return }
         let wanted = Set(differs.keys).intersection(syncParts[id] ?? SyncPart.usual)
         guard !wanted.isEmpty else { return }
+        if let o = story.origin, !Newsroom.shared.mayOpen(o) { return }
         sync[id] = .updating
         var note: String?
         var added: [Photo] = []
@@ -214,10 +255,11 @@ extension IssueStore {
         }
         b.photos += added
         if b != issue.articles[i] {
-            b.updated = Date()
             let was = issue.articles[i]
+            b.updated = max(Date(), was.updated.addingTimeInterval(1))       // later than it was, to the second, or an undo couldn't be told from it
             issue.articles[i] = b
             reflowArt(for: was, now: b)
+            tie(b, to: story, newer: true)
         }
         sync[id] = .found(story: story, differs: Self.differences(b, story), applied: wanted, note: note)
     }
@@ -228,14 +270,14 @@ extension IssueStore {
             let before = issue.articles
             await check(id)
             await apply(id)
-            if issue.articles != before { registerArticlesUndo(before, issue.articles, "Sync Story with Website"); scheduleSave() }
+            if issue.articles != before { registerArticlesUndo(before, issue.articles, "Sync Story"); scheduleSave() }
         }
     }
 
     /// Tie a story to its page on the website by hand (when its headline there is different), then look it up.
     func linkStoryPrompt(_ id: Article.ID) {
         let alert = NSAlert()
-        alert.messageText = "Link to a Story on the Website"
+        alert.messageText = "Link to a Story"
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
         field.placeholderString = "https://poly.rpi.edu/news/2026/10/…"
         if let clip = NSPasteboard.general.string(forType: .string), PolyWeb.slug(in: clip) != nil {
@@ -250,6 +292,11 @@ extension IssueStore {
         issue.articles[i].source = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         scheduleSave()
         Task { @MainActor in await check(id) }
+    }
+
+    /// A story found in the search.
+    func add(_ e: WebEntry) {
+        if let room = e.room { addFromNewsroom(room.id) } else { addFromLink(e.page.absoluteString) }
     }
 
     // MARK: the clipboard

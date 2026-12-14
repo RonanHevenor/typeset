@@ -50,7 +50,13 @@ extension IssueStore {
     static var documentStateURL: URL { supportDir.appendingPathComponent("document.json") }
 
     static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
-    func currentDigest() -> String? { (try? Self.encoder().encode(issue)).map(Self.digest) }
+    /// What tells one state of the work from another. The step the window is on is no part of it.
+    static func digest(of issue: Issue) -> String? {
+        var i = issue
+        i.stage = .stories
+        return (try? encoder().encode(i)).map(digest)
+    }
+    func currentDigest() -> String? { Self.digest(of: issue) }
 
     /// Called from `init`: which file the working copy belongs to, from `document.json`. An issue that was
     /// worked on before files existed has no record, and comes back Untitled.
@@ -68,6 +74,8 @@ extension IssueStore {
             document.savedDigest = currentDigest()
             persistDocument()
         }
+        // a record from when the step counted
+        if let d = document.savedDigest, let whole = try? Self.encoder().encode(issue), Self.digest(whole) == d { document.savedDigest = currentDigest() }
         document.isEdited = document.savedDigest == nil || currentDigest() != document.savedDigest
         // coming back to Typeset (from the Finder, say) picks up a file that was moved or renamed meanwhile
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -91,9 +99,9 @@ extension IssueStore {
         return !FileManager.default.fileExists(atPath: url.path) || url.path.contains("/.Trash/")
     }
 
-    /// Called from `saveNow` with what was just written to the working copy.
-    func noteWorkingCopy(_ data: Data) {
-        let edited = document.savedDigest == nil || Self.digest(data) != document.savedDigest
+    /// Called from `saveNow`, the working copy just written.
+    func noteWorkingCopy() {
+        let edited = document.savedDigest == nil || currentDigest() != document.savedDigest
         if edited != document.isEdited { document.isEdited = edited }
     }
 
@@ -151,7 +159,7 @@ extension IssueStore {
     func autosaveFile() {
         guard let url = autosaveTarget else { return }
         let snapshot = issue
-        guard let digest = (try? Self.encoder().encode(snapshot)).map(Self.digest) else { return }
+        guard let digest = Self.digest(of: snapshot) else { return }
         Self.fileQueue.async {
             guard (try? IssueFile.write(snapshot, to: url)) != nil else { return }
             DispatchQueue.main.async { [weak self] in
@@ -256,6 +264,7 @@ extension IssueStore {
         focusedPage = nil
         dragging = nil
         issue = new
+        StepSlide.shared.forget()                // and the one just taken of the issue that went
         selection = issue.articles.first?.id
         undoManager?.removeAllActions()
         historyBase = new
