@@ -85,7 +85,7 @@ extension CloudSync {
     @MainActor
     func sendPages() async {
         guard let server = Self.server, let token, let store, !store.isEditingTemplate,
-              let path = store.fileURL?.standardizedFileURL.path, var entry = ledger.files[path], entry.rev > 0,
+              let path = store.fileURL?.standardizedFileURL.path, var entry = ledger.files[path], entry.rev > 0, entry.theirs != true,
               store.issue.layout != nil else { return }
         if running || store.isEdited { schedulePages(after: 6); return }          // after the file itself has gone up
         let digest = store.currentDigest()

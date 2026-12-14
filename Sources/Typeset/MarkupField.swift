@@ -10,6 +10,7 @@ struct MarkupField: NSViewRepresentable {
     var font: NSFont
     var color: NSColor = .textColor
     var alignment: NSTextAlignment = .natural
+    var place: FieldPlace? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -32,17 +33,16 @@ struct MarkupField: NSViewRepresentable {
         tv.textStorage?.setAttributedString(attributed(markup))
         tv.delegate = context.coordinator
         context.coordinator.last = markup
+        tv.place = place
+        tv.refill = { [weak tv, weak c = context.coordinator] in if let tv { c?.fill(tv, $0.first ?? "") } }
         return tv
     }
 
     func updateNSView(_ tv: MarkupTextView, context: Context) {
         context.coordinator.parent = self
         tv.field = self
-        guard markup != context.coordinator.last else { return }
-        context.coordinator.typing.removeAllActions()          // the text was changed from outside: its typing history no longer fits
-        tv.textStorage?.setAttributedString(attributed(markup))
-        context.coordinator.last = markup
-        tv.invalidateIntrinsicContentSize()
+        if tv.place != place { tv.place = place }
+        context.coordinator.fill(tv, markup)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: MarkupTextView, context: Context) -> CGSize? {
@@ -75,12 +75,22 @@ struct MarkupField: NSViewRepresentable {
 
         /// The field's own undo history, for typing; the issue's history (every change, by pauses) is the window's.
         let typing = UndoManager()
-        func undoManager(for view: NSTextView) -> UndoManager? { typing }
+        func undoManager(for view: NSTextView) -> UndoManager? { (view as? PeerTextView)?.history(typing) ?? typing }
+
+        /// The text was changed from outside: its typing history no longer fits.
+        func fill(_ tv: MarkupTextView, _ markup: String) {
+            guard markup != last else { return }
+            typing.removeAllActions()
+            tv.rewrite(parent.attributed(markup))
+            last = markup
+            tv.invalidateIntrinsicContentSize()
+        }
 
         func textDidChange(_ note: Notification) {
             guard let tv = note.object as? MarkupTextView, let storage = tv.textStorage else { return }
             let m = Markup.paragraphs(from: storage).joined(separator: " ").replacingOccurrences(of: "**", with: "")
             last = m
+            tv.typed()
             parent.markup = m
             tv.invalidateIntrinsicContentSize()
             tv.needsDisplay = true
@@ -88,7 +98,7 @@ struct MarkupField: NSViewRepresentable {
     }
 }
 
-final class MarkupTextView: NSTextView {
+final class MarkupTextView: PeerTextView {
     var field: MarkupField?
 
     override func insertNewline(_ sender: Any?) { window?.selectNextKeyView(nil) }          // one paragraph: Return moves on

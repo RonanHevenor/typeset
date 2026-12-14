@@ -59,6 +59,8 @@ struct CloudLedger: Codable {
         var modified = 0.0
         var size = 0
         var forkedFrom: String?
+        /// Somebody else's, which is edited here as well.
+        var theirs: Bool?
         /// The checksum of each page's picture as last sent, and of the issue they were drawn from.
         var pageImages: [String]?
         var pagesDigest: String?
@@ -232,6 +234,7 @@ final class CloudSync {
     private func forgetSession() {
         token = nil
         user = nil
+        LiveIssue.shared.leave()
         others = []
         disk = nil
         try? FileManager.default.removeItem(at: Self.sessionURL)
@@ -254,6 +257,7 @@ final class CloudSync {
     private func pass() async {
         defer {
             running = false
+            LiveIssue.shared.check()
             if again { again = false; kick(after: 0.5) }
         }
         guard let server = Self.server, let token, let me = user else { return }
@@ -275,15 +279,18 @@ final class CloudSync {
 
             let paths = await IssueShelf.shared.everyPath()
             let open = store?.fileURL?.standardizedFileURL.path
+            let live = LiveIssue.shared.line?.path
             let engine = CloudEngine(api: api, me: me, piece: max(256 * 1024, min(status.piece, 32 << 20)), ledger: ledger, server: listing.files)
             let busyNow: () -> Void = { [weak self] in DispatchQueue.main.async { if self?.state != .syncing { self?.state = .syncing } } }
             let outcome = try await Task.detached(priority: .utility) { [engine] in
                 var e = engine
+                e.live = live
                 return try await e.run(paths: paths, started: busyNow)
             }.value
             ledger = outcome.ledger
             saveLedger()
-            others = listing.files.filter { f in f.owner.id != me.id }
+            let joined = Set(ledger.files.values.map(\.id))
+            others = listing.files.filter { f in f.owner.id != me.id && !joined.contains(f.id) }
             if !outcome.written.isEmpty {
                 IssueShelf.shared.refresh(also: store?.fileURL)
                 // the open issue came down newer: show it, unless there's work here that hasn't been saved
@@ -306,16 +313,17 @@ final class CloudSync {
 
     // MARK: someone else's version
 
-    /// Brings another person's version to this Mac as a copy of my own, and gives back where it went.
+    /// Brings another person's version to this Mac, to be worked on together, and gives back where it went.
     @MainActor
-    func copyHere(_ file: CloudFile) async throws -> URL {
+    func join(_ file: CloudFile) async throws -> URL {
         guard let server = Self.server, let token, let me = user else { throw CloudFailure.signedOut }
         var engine = CloudEngine(api: CloudAPI(server: server, token: token), me: me, piece: 8 << 20, ledger: ledger, server: [])
         state = .syncing
-        let first = file.owner.name.split(separator: " ").first.map(String.init) ?? "copy"
-        let url = try await engine.fetch(file, to: nil, named: "\(file.title) (from \(first))")
-        var e = CloudLedger.Entry(id: UUID().uuidString)
-        e.forkedFrom = file.id
+        let url = try await engine.fetch(file, to: nil)
+        var e = CloudLedger.Entry(id: file.id, rev: engine.fetched.rev, signature: engine.fetched.signature)
+        e.theirs = true
+        if let s = CloudEngine.stat(url.path) { e.modified = s.modified; e.size = s.size }
+        LiveKept.drop(file.id)
         ledger = engine.ledger
         ledger.files[url.standardizedFileURL.path] = e
         saveLedger()
@@ -442,6 +450,10 @@ struct CloudEngine {
     var piece: Int
     var ledger: CloudLedger
     var server: [CloudFile]
+    /// The file that's open with its changes going as they're made (LiveIssue.swift): not a pass's to send or bring down.
+    var live: String?
+    /// What the last `fetch` brought.
+    var fetched = (rev: 0, signature: "")
 
     static func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
 
@@ -453,7 +465,7 @@ struct CloudEngine {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func stat(_ path: String) -> (modified: Double, size: Int)? {
+    static func stat(_ path: String) -> (modified: Double, size: Int)? {
         guard let a = try? FileManager.default.attributesOfItem(atPath: path), let d = a[.modificationDate] as? Date else { return nil }
         return (d.timeIntervalSince1970, (a[.size] as? NSNumber)?.intValue ?? 0)
     }
@@ -502,7 +514,7 @@ struct CloudEngine {
     }
 
     /// The part to send for a picture: itself, or its lighter rendition (made once and kept by checksum).
-    private mutating func part(for file: URL, name: String) -> CloudManifest.Part? {
+    mutating func part(for file: URL, name: String) -> CloudManifest.Part? {
         guard let own = Self.sha(of: file) else { return nil }
         let fm = FileManager.default
         let size = { (u: URL) in ((try? fm.attributesOfItem(atPath: u.path))?[.size] as? NSNumber)?.intValue ?? 0 }
@@ -596,7 +608,7 @@ struct CloudEngine {
 
     // MARK: fetching
 
-    private func download(_ sha: String, to url: URL) async throws {
+    func download(_ sha: String, to url: URL) async throws {
         let (tmp, response) = try await CloudAPI.session.download(for: api.request("GET", "/blobs/\(sha)"))
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status != 200 { try CloudAPI.check(status, (try? Data(contentsOf: tmp)) ?? Data()) }
@@ -614,6 +626,7 @@ struct CloudEngine {
         }
         let fm = FileManager.default
         let man: Manifest = try await api.get("/files/\(file.id)/manifest")
+        fetched = (man.rev, man.signature)
         let dir = Self.scratch(), mediaDir = dir.appendingPathComponent("Media", isDirectory: true)
         defer { try? fm.removeItem(at: dir) }
         try fm.createDirectory(at: mediaDir, withIntermediateDirectories: true)
@@ -682,6 +695,25 @@ struct CloudEngine {
             guard let s = Self.stat(path) else { continue }
             var e = ledger.files[path] ?? .init(id: UUID().uuidString)
             let onServer = serverByID[e.id]
+            if path == live {
+                // it's open, and its changes go as they're made
+                e.size = s.size; e.modified = s.modified
+                ledger.files[path] = e
+                continue
+            }
+            if e.rev > 0, LiveKept.exists(e.id) {
+                // it was: what's in the file is there too, unless some of it hasn't been sent, which goes when it's next opened
+                if LiveKept.waits(e.id) { continue }
+                if LiveKept.read(e.id)?.file != LiveKept.look(path) { LiveKept.drop(e.id) } else {
+                e.size = s.size; e.modified = s.modified
+                ledger.files[path] = e
+                if let onServer, onServer.rev > e.rev {
+                    started()
+                    do { _ = try await fetch(onServer, to: path); LiveKept.drop(e.id); out.written.insert(path) } catch { out.failure = CloudAPI.failure(error) }
+                }
+                continue
+                }
+            }
             let touched = e.size != s.size || abs(e.modified - s.modified) > 0.001
             if !touched, e.rev > 0, (onServer?.rev ?? 0) <= e.rev { continue }                       // in step
 
@@ -746,7 +778,7 @@ struct CloudEngine {
                     started()
                     let url = try await fetch(f, to: nil)
                     if let s = Self.stat(url.path) {
-                        ledger.files[url.standardizedFileURL.path] = .init(id: f.id, rev: f.rev, signature: f.signature ?? "", modified: s.modified, size: s.size)
+                        ledger.files[url.standardizedFileURL.path] = .init(id: f.id, rev: fetched.rev, signature: fetched.signature, modified: s.modified, size: s.size)
                     }
                     KnownFiles.note(url)
                     out.written.insert(url.standardizedFileURL.path)

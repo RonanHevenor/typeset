@@ -6,6 +6,7 @@ import AppKit
 struct HeadlineEditor: NSViewRepresentable {
     @Binding var markup: String
     var placeholder: String
+    var place: FieldPlace? = nil
     static let size: CGFloat = 34
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -29,16 +30,15 @@ struct HeadlineEditor: NSViewRepresentable {
         tv.textStorage?.setAttributedString(Self.attributed(markup))
         tv.delegate = context.coordinator
         context.coordinator.last = markup
+        tv.place = place
+        tv.refill = { [weak tv, weak c = context.coordinator] in if let tv { c?.fill(tv, $0.first ?? "") } }
         return tv
     }
 
     func updateNSView(_ tv: HeadlineTextView, context: Context) {
         context.coordinator.parent = self
-        guard markup != context.coordinator.last else { return }
-        context.coordinator.typing.removeAllActions()          // the text was changed from outside: its typing history no longer fits
-        tv.textStorage?.setAttributedString(Self.attributed(markup))
-        context.coordinator.last = markup
-        tv.invalidateIntrinsicContentSize()
+        if tv.place != place { tv.place = place }
+        context.coordinator.fill(tv, markup)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: HeadlineTextView, context: Context) -> CGSize? {
@@ -81,12 +81,22 @@ struct HeadlineEditor: NSViewRepresentable {
 
         /// The field's own undo history, for typing; the issue's history (every change, by pauses) is the window's.
         let typing = UndoManager()
-        func undoManager(for view: NSTextView) -> UndoManager? { typing }
+        func undoManager(for view: NSTextView) -> UndoManager? { (view as? PeerTextView)?.history(typing) ?? typing }
+
+        /// The text was changed from outside: its typing history no longer fits.
+        func fill(_ tv: HeadlineTextView, _ markup: String) {
+            guard markup != last else { return }
+            typing.removeAllActions()
+            tv.rewrite(HeadlineEditor.attributed(markup))
+            last = markup
+            tv.invalidateIntrinsicContentSize()
+        }
 
         func textDidChange(_ note: Notification) {
             guard let tv = note.object as? HeadlineTextView, let storage = tv.textStorage else { return }
             let m = Markup.paragraphs(from: storage).joined(separator: " ").replacingOccurrences(of: "**", with: "")
             last = m
+            tv.typed()
             parent.markup = m
             tv.invalidateIntrinsicContentSize()
             tv.needsDisplay = true
@@ -94,7 +104,7 @@ struct HeadlineEditor: NSViewRepresentable {
     }
 }
 
-final class HeadlineTextView: NSTextView {
+final class HeadlineTextView: PeerTextView {
     var placeholder = ""
 
     override func insertNewline(_ sender: Any?) { window?.selectNextKeyView(nil) }          // one paragraph: Return moves on

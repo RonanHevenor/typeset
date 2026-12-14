@@ -13,14 +13,14 @@ struct ArticleEditor: View {
                     .padding(.leading, -11)             // the first desk's lettering on the column's edge
 
                 MarkupField(markup: $article.kicker, placeholder: "KICKER",
-                            font: .systemFont(ofSize: 11, weight: .bold), color: .secondaryLabelColor)
+                            font: .systemFont(ofSize: 11, weight: .bold), color: .secondaryLabelColor, place: at("kicker"))
                     .padding(.top, 18)
 
-                HeadlineEditor(markup: $article.headline, placeholder: "Headline")
+                HeadlineEditor(markup: $article.headline, placeholder: "Headline", place: at("headline"))
                     .padding(.top, 6)
 
                 MarkupField(markup: $article.teaser, placeholder: "Front-page teaser",
-                            font: HouseStyle.font("MinionPro-It", 14), color: .secondaryLabelColor)
+                            font: HouseStyle.font("MinionPro-It", 14), color: .secondaryLabelColor, place: at("teaser"))
                     .padding(.top, 8)
 
                 HStack(spacing: 4) {
@@ -34,20 +34,20 @@ struct ArticleEditor: View {
                 .padding(.top, 8)
                 .help("The word the jump line uses when the story continues on another page; empty uses the headline's")
 
-                BylineField(author: $article.author, title: $article.authorTitle, desk: article.desk)
+                BylineField(author: $article.author, title: $article.authorTitle, desk: article.desk, story: article.id)
                     .padding(.top, 26)
 
                 Rule().padding(.top, 22).padding(.bottom, 14)
 
                 BodyFormatBar(format: format).padding(.bottom, 18)
 
-                BodyEditor(paragraphs: $article.body, placeholder: "Write or paste the story…", format: format)
+                BodyEditor(paragraphs: $article.body, placeholder: "Write or paste the story…", format: format, place: at("body"))
 
                 Rule().padding(.top, 34).padding(.bottom, 30)
 
-                PhotosSection(photos: $article.photos)
+                PhotosSection(photos: $article.photos, story: article.id)
 
-                PullQuoteField(text: $article.pullQuote)
+                PullQuoteField(text: $article.pullQuote, place: at("pullQuote"))
                     .padding(.top, 34)
             }
             .frame(maxWidth: 660, alignment: .leading)
@@ -58,8 +58,13 @@ struct ArticleEditor: View {
         }
         .scrollContentBackground(.hidden)
         .background(PaperBackground())
-        .onChange(of: article) { was, now in store.reflowArt(for: was, now: now); store.scheduleSave() }
+        .onChange(of: article) { was, now in
+            // what somebody else did to the story has had its pictures moved along already
+            let from = store.heardStories.removeValue(forKey: now.id) ?? was
+            if from != now { store.reflowArt(for: from, now: now); store.scheduleSave() }
+        }
     }
+    private func at(_ field: String) -> FieldPlace { FieldPlace(story: article.id, field: field) }
 }
 
 // MARK: - Pieces
@@ -131,14 +136,15 @@ struct BylineField: View {
     @Binding var author: String
     @Binding var title: String
     var desk: Desk
+    var story: Article.ID
     @Environment(IssueStore.self) private var store
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
             VStack(alignment: .leading, spacing: 3) {
-                MarkupField(markup: $author, placeholder: "Author", font: HouseStyle.font("Raleway-SemiBold", 16), color: .white)
-                MarkupField(markup: $title, placeholder: "Title — e.g. Senior Reporter", font: HouseStyle.font("MyriadPro-It", 14), color: .secondaryLabelColor)
+                MarkupField(markup: $author, placeholder: "Author", font: HouseStyle.font("Raleway-SemiBold", 16), color: .white, place: FieldPlace(story: story, field: "author"))
+                MarkupField(markup: $title, placeholder: "Title — e.g. Senior Reporter", font: HouseStyle.font("MyriadPro-It", 14), color: .secondaryLabelColor, place: FieldPlace(story: story, field: "authorTitle"))
             }
 
             Spacer(minLength: 0)
@@ -168,6 +174,7 @@ struct BylineField: View {
 
 struct PhotosSection: View {
     @Binding var photos: [Photo]
+    var story: Article.ID
     @Environment(IssueStore.self) private var store
     @State private var targeted = false
     private let columns = [GridItem(.adaptive(minimum: 250), spacing: 20, alignment: .top)]
@@ -188,7 +195,7 @@ struct PhotosSection: View {
             } else {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 26) {
                     ForEach($photos) { $photo in
-                        PhotoCard(photo: $photo,
+                        PhotoCard(photo: $photo, story: story,
                                   isLead: photo.id == photos.first?.id,
                                   onRemove: { remove(photo.id) },
                                   onMakeLead: { move(photo.id, to: 0) },
@@ -264,6 +271,7 @@ struct PhotosSection: View {
 
 struct PhotoCard: View {
     @Binding var photo: Photo
+    var story: Article.ID
     var isLead: Bool
     var onRemove: () -> Void
     var onMakeLead: () -> Void
@@ -303,8 +311,8 @@ struct PhotoCard: View {
                     Divider()
                     Button("Remove Photo", role: .destructive, action: onRemove)
                 }
-            MarkupField(markup: $photo.caption, placeholder: "Caption", font: HouseStyle.font("MinionPro-Bold", 12.5))
-            MarkupField(markup: $photo.credit, placeholder: "Credit — e.g. Sam Rivera/Staff", font: HouseStyle.font("MyriadPro-It", 12.5), color: .secondaryLabelColor)
+            MarkupField(markup: $photo.caption, placeholder: "Caption", font: HouseStyle.font("MinionPro-Bold", 12.5), place: FieldPlace(story: story, field: "caption:" + photo.id.uuidString))
+            MarkupField(markup: $photo.credit, placeholder: "Credit — e.g. Sam Rivera/Staff", font: HouseStyle.font("MyriadPro-It", 12.5), color: .secondaryLabelColor, place: FieldPlace(story: story, field: "credit:" + photo.id.uuidString))
         }
     }
 
@@ -331,12 +339,13 @@ struct PhotoCard: View {
 
 struct PullQuoteField: View {
     @Binding var text: String
+    var place: FieldPlace
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionLabel("Pull quote")
             VStack(spacing: 14) {
                 Rule()
-                MarkupField(markup: $text, placeholder: "An optional line to pull out of the story", font: HouseStyle.font("Raleway", 21), alignment: .center)
+                MarkupField(markup: $text, placeholder: "An optional line to pull out of the story", font: HouseStyle.font("Raleway", 21), alignment: .center, place: place)
                     .frame(maxWidth: .infinity)
                 Rule()
             }

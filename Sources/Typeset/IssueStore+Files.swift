@@ -132,6 +132,7 @@ extension IssueStore {
         d.isEdited = false
         document = d
         persistDocument()
+        defer { if CloudSync.shared.store === self { LiveIssue.shared.check() } }
         guard let url else { return }
         if !template { KnownFiles.note(url); CloudSync.shared.noteSaved() }
         Library.shared.note(url, kind: template ? .template : .issue, thumbnail: pageOneThumbnail())
@@ -258,6 +259,9 @@ extension IssueStore {
     }
 
     func replaceIssue(with new: Issue) {
+        LiveIssue.shared.leave()                 // before anything of the new one is in the window
+        forgetOthers()
+        defer { LiveIssue.shared.opened = issue }
         StepSlide.shared.forget()
         inPlace = nil
         canvasSelection = nil

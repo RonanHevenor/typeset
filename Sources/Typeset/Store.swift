@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// The issue being assembled. Autosaves to ~/Library/Application Support/Typeset/issue.json.
 @Observable
 final class IssueStore {
-    var issue = Issue()
+    var issue = Issue() { didSet { LiveIssue.shared.touched() } }
     var selection: Article.ID?
     var search = ""
     /// The paper's staff, from setup (Setup.swift).
@@ -133,6 +133,7 @@ final class IssueStore {
         stepMoved = false
         if let data = try? Self.encoder().encode(issue) { try? data.write(to: Self.saveURL, options: .atomic); noteWorkingCopy() }
         recordHistory()
+        LiveIssue.shared.saved()
         // the sync box says Saving until the syncing has had time to take over
         CloudSync.shared.localSave = .saving
         Task { @MainActor in
@@ -157,10 +158,43 @@ final class IssueStore {
         historyBase = issue
     }
 
-    private func registerHistory(_ before: Issue) {
+    /// Somebody else has been at work on the issue since it was opened (LiveIssue.swift).
+    @ObservationIgnored private(set) var shared = false
+    /// The story being written as somebody else last left it, until the editor has seen that.
+    @ObservationIgnored var heardStories: [Article.ID: Article] = [:]
+
+    /// Somebody else's change has come in. It isn't a step of ours to undo.
+    func heard(_ now: Issue, was: Issue, writer: Int?) {
+        shared = true
+        if var base = historyBase {
+            base.stage = was.stage
+            historyBase = base == was ? now : LiveCodec.merged(was: was, theirs: base, mine: now) ?? now
+        }
+        if let id = selection, let a = now.articles.first(where: { $0.id == id }), was.articles.first(where: { $0.id == id }) != a { heardStories[id] = a }
+        issue = now
+        if let id = selection, !now.articles.contains(where: { $0.id == id }), !now.extras.contains(where: { $0.id == id }) { selection = now.articles.first?.id }
+        pruneSelection()
+        PeerFields.take(now, writer: writer)
+        scheduleSave()
+    }
+    func forgetOthers() { shared = false; heardStories = [:] }
+
+    /// What taking a step back comes to. Where other people are at work on the issue too, only what the step did is
+    /// taken back: what they've done since stays as it is. `after` is how the step left things.
+    private func undone(_ before: Issue, after: Issue) -> Issue {
+        guard shared else { return before }
+        var a = after
+        a.stage = issue.stage
+        if a == issue { return before }
+        return LiveCodec.merged(was: after, theirs: issue, mine: before, give: true) ?? before
+    }
+
+    /// `after`: how the step left the issue, when that isn't how it is now.
+    private func registerHistory(_ before: Issue, after: Issue? = nil) {
+        let after = after ?? issue
         undoManager?.registerUndo(withTarget: self) { s in
             let now = s.issue
-            var back = before
+            var back = s.undone(before, after: after)
             back.stage = now.stage
             s.leaveInPlace()
             s.issue = back
@@ -314,9 +348,13 @@ final class IssueStore {
 
     func registerArticlesUndo(_ before: [Article], _ after: [Article], _ name: String) {
         historyBase = issue
+        let left = issue
         undoManager?.registerUndo(withTarget: self) { s in
-            s.issue.articles = before
-            s.registerArticlesUndo(after, before, name)
+            let now = s.issue.articles
+            var was = left
+            was.articles = before
+            s.issue.articles = s.undone(was, after: left).articles
+            s.registerArticlesUndo(s.shared ? now : after, s.issue.articles, name)
             s.scheduleSave()
         }
         undoManager?.setActionName(name)
@@ -684,9 +722,12 @@ final class IssueStore {
 
     private func registerUndo(_ before: IssueLayout?, _ name: String) {
         historyBase = issue
+        let left = issue
         undoManager?.registerUndo(withTarget: self) { s in
             let now = s.issue.layout
-            s.issue.layout = before
+            var was = left
+            was.layout = before
+            s.issue.layout = s.undone(was, after: left).layout
             s.pruneSelection()
             s.registerUndo(now, name)
             s.scheduleSave()
@@ -1375,10 +1416,15 @@ final class IssueStore {
 
     private func registerExtrasUndo(_ before: ([Extra], IssueLayout?), _ name: String) {
         historyBase = issue
+        let left = issue
         undoManager?.registerUndo(withTarget: self) { s in
             let now = (s.issue.extras, s.issue.layout)
-            s.issue.extras = before.0
-            s.issue.layout = before.1
+            var was = left
+            was.extras = before.0
+            was.layout = before.1
+            let back = s.undone(was, after: left)
+            s.issue.extras = back.extras
+            s.issue.layout = back.layout
             s.pruneSelection()
             s.registerExtrasUndo(now, name)
             s.scheduleSave()

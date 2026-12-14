@@ -18,6 +18,8 @@ if CommandLine.arguments.contains("--draw-pages") {
     // `Typeset --draw-pages <file.typeset> --out <folder>`: what Cloud Sync runs to draw a version's pages
     exit(MainActor.assumeIsolated { DrawPages.run(Array(CommandLine.arguments.dropFirst())) })
 }
+if CommandLine.arguments.contains("--together") { exit(TogetherCheck.run(CommandLine.arguments)) }
+if CommandLine.arguments.contains("--live") { exit(LiveHeadless.run()) }
 if CommandLine.arguments.contains("--cloud") {
     exit(CloudHeadless.run(Array(CommandLine.arguments.dropFirst())))
 }

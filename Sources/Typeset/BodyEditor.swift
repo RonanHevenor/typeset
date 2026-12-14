@@ -7,6 +7,7 @@ struct BodyEditor: NSViewRepresentable {
     @Binding var paragraphs: [String]
     var placeholder: String
     var format: BodyFormat? = nil
+    var place: FieldPlace? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -32,17 +33,15 @@ struct BodyEditor: NSViewRepresentable {
         tv.delegate = context.coordinator
         context.coordinator.last = paragraphs
         format?.view = tv
+        tv.place = place
+        tv.refill = { [weak tv, weak c = context.coordinator] in if let tv { c?.fill(tv, $0) } }
         return tv
     }
 
     func updateNSView(_ tv: TypesetTextView, context: Context) {
         context.coordinator.parent = self
-        guard paragraphs != context.coordinator.last else { return }
-        context.coordinator.typing.removeAllActions()          // the text was changed from outside: its typing history no longer fits
-        tv.textStorage?.setAttributedString(Markup.attributed(paragraphs))
-        tv.textStorage.map { Theme.indentParagraphs($0) }
-        context.coordinator.last = paragraphs
-        tv.invalidateIntrinsicContentSize()
+        if tv.place != place { tv.place = place }
+        context.coordinator.fill(tv, paragraphs)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: TypesetTextView, context: Context) -> CGSize? {
@@ -60,13 +59,24 @@ struct BodyEditor: NSViewRepresentable {
 
         /// The field's own undo history, for typing; the issue's history (every change, by pauses) is the window's.
         let typing = UndoManager()
-        func undoManager(for view: NSTextView) -> UndoManager? { typing }
+        func undoManager(for view: NSTextView) -> UndoManager? { (view as? PeerTextView)?.history(typing) ?? typing }
+
+        /// The text was changed from outside: its typing history no longer fits.
+        func fill(_ tv: TypesetTextView, _ paragraphs: [String]) {
+            guard paragraphs != last else { return }
+            typing.removeAllActions()
+            tv.rewrite(Markup.attributed(paragraphs))
+            tv.textStorage.map { Theme.indentParagraphs($0) }
+            last = paragraphs
+            tv.invalidateIntrinsicContentSize()
+        }
 
         func textDidChange(_ note: Notification) {
             guard let tv = note.object as? TypesetTextView, let storage = tv.textStorage else { return }
             Theme.indentParagraphs(storage)                         // the first paragraph flush, the rest indented
             let paras = Markup.paragraphs(from: storage)
             last = paras
+            tv.typed()
             parent.paragraphs = paras
             tv.invalidateIntrinsicContentSize()
             tv.needsDisplay = true
@@ -79,7 +89,7 @@ final class BodyFormat {
     weak var view: TypesetTextView?
 }
 
-final class TypesetTextView: NSTextView {
+final class TypesetTextView: PeerTextView {
     var placeholder = ""
 
     /// Format › Subhead: the paragraphs the selection touches become subheads (bold from end to end, set flush

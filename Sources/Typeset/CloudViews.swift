@@ -25,6 +25,13 @@ struct SyncBadge: View {
     private enum Phase: Equatable { case unsaved, saving, complete, waiting(String), local(String) }
 
     private var phase: Phase {
+        // an issue that's open with everybody's changes going in as they're made
+        switch LiveIssue.shared.phase {
+        case .complete?: return .complete
+        case .saving?: return .saving
+        case .local?: return .local("")
+        case nil: break
+        }
         if cloud.localSave == .unsaved { return .unsaved }
         if cloud.localSave == .saving { return .saving }
         switch cloud.state {
@@ -210,8 +217,8 @@ struct CloudSettings: View {
     }
 }
 
-/// Other people's versions on the server, under the issues in the issue manager. Choosing one copies it to this
-/// Mac as a version of your own and opens it.
+/// Other people's versions on the server, under the issues in the issue manager. Choosing one opens it, with whoever
+/// is in it already.
 struct CloudVersions: View {
     @Environment(IssueStore.self) private var store
     @State private var cloud = CloudSync.shared
@@ -250,7 +257,7 @@ struct CloudVersions: View {
         Task { @MainActor in
             defer { fetching = nil }
             do {
-                let url = try await cloud.copyHere(f)
+                let url = try await cloud.join(f)
                 store.switchIssue(to: url)
             } catch { problem = CloudAPI.failure(error).reason }
         }

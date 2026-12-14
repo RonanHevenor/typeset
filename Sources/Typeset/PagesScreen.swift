@@ -359,6 +359,7 @@ struct PageCard: View {
                 }
                 HoverOutline(index: index).zIndex(2.5)
                 MultiSelectionOverlay(index: index).zIndex(2.6)
+                PeerOutlines(index: index, page: page).zIndex(2.7)
                 if store.dropTarget == index, let p = store.dropPreview {
                     // from the inspector, or an item carried here from another page: the same dashed preview
                     let label = store.inspectorDrag.map { store.name(of: $0) } ?? store.pointer.item.map { store.name(of: $0) } ?? ""

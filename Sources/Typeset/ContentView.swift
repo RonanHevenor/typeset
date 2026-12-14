@@ -66,6 +66,7 @@ struct ContentView: View {
         } else {
         ToolbarItem(placement: .navigation) { SidebarToggle() }
         ToolbarItem(placement: .navigation) { MissingFontsButton() }
+        ToolbarItem(placement: .navigation) { PeerFaces() }
         ToolbarItem(placement: .principal) {
             StepSwitcher(selection: store.issue.stage) { store.go(to: $0) }
             .frame(width: 400)
@@ -279,8 +280,11 @@ struct StoriesView: View {
             SidebarView()
         } detail: {
             if let i = store.selectedIndex {
-                ArticleEditor(article: $store.issue.articles[i])
-                    .id(store.issue.articles[i].id)
+                // by its id, not its place: somebody else may move the stories about while this one is written
+                let a = store.issue.articles[i]
+                ArticleEditor(article: Binding(get: { store.issue.articles.first { $0.id == a.id } ?? a },
+                                               set: { new in if let i = store.issue.articles.firstIndex(where: { $0.id == a.id }) { store.issue.articles[i] = new } }))
+                    .id(a.id)
             } else if let e = store.selectedExtraIndex {
                 ExtraEditor(extra: $store.issue.extras[e])
                     .id(store.issue.extras[e].id)
