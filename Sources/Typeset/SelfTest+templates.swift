@@ -301,7 +301,7 @@ extension SelfTest {
             let relaunched = IssueStore()
             check("  a relaunch comes back to the template editor", relaunched.isEditingTemplate && relaunched.fileURL == url)
             t.issue.layout!.pages[0].components.removeAll()
-            t.saveNow()
+            undoStep(tu) { t.saveNow() }
             let edition = t.issue.edition
             let made = try t.newIssue(saveTo: { nil }, template: { try? IssueTemplate.read(url) })
             check("New Issue from the template editor saves the template first, then starts the issue from it",
