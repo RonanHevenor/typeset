@@ -1,9 +1,11 @@
 import AppKit
+import SwiftUI
 
 /// `GALLEY_DATA_DIR=<scratch> Typeset --live`: the app's own store and its line to the server without a window, told
 /// what to do a line at a time, for checking what several people at once come to. Each answer is one line.
 enum LiveHeadless {
     private static var watching: [String] = []
+    private static var window: NSWindow?
     static func run() -> Int32 {
         guard ProcessInfo.processInfo.environment["GALLEY_DATA_DIR"] != nil, CloudSync.server != nil else { print("set GALLEY_DATA_DIR and TYPESET_SYNC_SERVER"); return 1 }
         NSApplication.shared.setActivationPolicy(.prohibited)
@@ -49,6 +51,12 @@ enum LiveHeadless {
             var photo = Photo(path: String(p.dropFirst(2).joined(separator: " ")))
             photo.caption = "A picture"
             store.issue.articles[i()].photos.append(photo); done()
+        case "point":           // point <page> <x> <y>: the mouse is there; with no page it's on none
+            let q = line.split(separator: " ").compactMap { Double($0) }
+            let page = q.count == 3 ? store.issue.layout?.pages[safe: Int(q[0])] : nil
+            LivePages.put = .some(page.map { .obj(["page": .str($0.id.uuidString), "x": .num(q[1]), "y": .num(q[2])]) } ?? .null)
+            print("done")
+        case "mice": print(LiveIssue.shared.spots.map { n, s in "\(LiveIssue.shared.peers.first { $0.id == n }?.first ?? "?") \(s.x) \(s.y)" }); print("done")
         case "nudge":           // the first frame on the first page, so many points along
             guard var l = store.issue.layout, !l.pages.isEmpty, !l.pages[0].stories.isEmpty else { print("no pages"); return }
             l.pages[0].stories[0].frame.x += Double(i()); store.issue.layout = l; done()
@@ -59,8 +67,25 @@ enum LiveHeadless {
         case "show":
             let a = store.issue.articles
             print("\(a.count) stories; \(LiveIssue.shared.phase.map { "\($0)" } ?? "no line"); with \(LiveIssue.shared.peers.map(\.name))")
-            if let s = a[safe: i()] { print("  \(s.headline) | \(s.body.first?.prefix(160) ?? "") | pictures \(s.photos.map { FileManager.default.fileExists(atPath: $0.path) })") }
+            if let s = a[safe: i()] { print("  \(s.headline) | \(s.body.first?.prefix(260) ?? "") | pictures \(s.photos.map { FileManager.default.fileExists(atPath: $0.path) })") }
             if let f = store.issue.layout?.pages.first?.stories.first { print("  first frame at \(f.frame.x)") }
+            print("done")
+        case "picture":         // picture <stories|pages> <file>: the window as it'd be, drawn to a file
+            store.issue.stage = p[safe: 1] == "pages" ? .pages : .stories
+            store.selection = store.issue.articles.first?.id
+            let host = NSHostingView(rootView: ContentView().environment(store))
+            let w = window ?? NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 1280, height: 860), styleMask: [.titled], backing: .buffered, defer: false)
+            window = w
+            w.contentView = host
+            w.setFrame(NSRect(x: -20000, y: -20000, width: 1280, height: 860), display: true)
+            w.orderBack(nil)
+            try? await Task.sleep(for: .seconds(3))
+            PeerFields.redraw()
+            host.layoutSubtreeIfNeeded()
+            if let r = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: r)
+                try? r.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: p.dropFirst(2).joined(separator: " ")))
+            }
             print("done")
         case "sum":
             var issue = store.issue

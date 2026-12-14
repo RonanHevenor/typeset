@@ -250,6 +250,7 @@ final class PageDropView: NSView {
         super.viewDidMoveToWindow()
         if let o = resignObserver { NotificationCenter.default.removeObserver(o); resignObserver = nil }
         guard let window else { return }
+        LivePages.add(self)
         // the app or window lost the mouse mid-gesture: the mouse-up won't come (rule 6)
         resignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.lostMouse() }

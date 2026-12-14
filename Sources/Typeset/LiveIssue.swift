@@ -107,7 +107,9 @@ struct LiveCodec {
 /// What's kept on this Mac about a file that's edited together, beside the work itself: the last of the server's that
 /// this copy had, so that whatever was done here since can be told from it, however long it's been.
 enum LiveKept {
-    struct Copy { var together: Together; var mine: J; var names: [String: String]; var left: Bool; var file = "" }
+    struct Copy { var together: Together; var mine: J; var names: [String: String]; var left: Bool; var file = ""
+        /// The working copy (issue.json) it was written beside.
+        var beside = "" }
     /// The file as it is on the disk, told by its size and date.
     static func look(_ path: String) -> String { CloudEngine.stat(path).map { "\($0.size) \($0.modified)" } ?? "" }
     static var dir: URL { IssueStore.supportDir.appendingPathComponent("Live", isDirectory: true) }
@@ -122,17 +124,25 @@ enum LiveKept {
         let t = c.together, waits = t.waiting(c.mine)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         if waits { try? Data().write(to: mark(id)) }
-        let j = J.obj(["client": .str(t.client), "base": t.base, "rev": .num(Double(t.rev)), "seq": .num(Double(t.seq)), "left": .bool(c.left), "file": .str(c.file), "names": .obj(c.names.mapValues(J.str)),
+        let j = J.obj(["client": .str(t.client), "base": t.base, "rev": .num(Double(t.rev)), "seq": .num(Double(t.seq)), "left": .bool(c.left), "file": .str(c.file), "beside": .str(look(IssueStore.saveURL.path)), "names": .obj(c.names.mapValues(J.str)),
                        "mine": waits ? c.mine : .null, "sent": t.sent.map { .obj(["seq": .num(Double($0.seq)), "rev": .num(Double($0.rev)), "ops": .arr($0.ops.map(\.json))]) } ?? .null])
         try? j.data().write(to: file(id), options: .atomic)
         if !waits { try? FileManager.default.removeItem(at: mark(id)) }
+    }
+    /// The file has been written from the window, or looked at by a pass: that's how it is now.
+    /// `beside`: so has the working copy.
+    static func saw(_ id: String, _ path: String, beside: Bool = false) {
+        guard let d = try? Data(contentsOf: file(id)), let j = J.read(d) else { return }
+        let now = (look(path), beside ? look(IssueStore.saveURL.path) : j["beside"]?.string ?? "")
+        guard j["file"]?.string != now.0 || j["beside"]?.string != now.1 else { return }
+        try? j.with("file", .str(now.0)).with("beside", .str(now.1)).data().write(to: file(id), options: .atomic)
     }
     static func read(_ id: String) -> Copy? {
         guard let d = try? Data(contentsOf: file(id)), let j = J.read(d), let client = j["client"]?.string, let base = j["base"], base.object != nil else { return nil }
         let sent = j["sent"].flatMap { s in s["seq"]?.int.map { Together.Sent(seq: $0, ops: Step.list(s["ops"]), rev: s["rev"]?.int ?? 0) } }
         let mine = j["mine"].flatMap { $0.object == nil ? nil : $0 }
         return Copy(together: Together(client: client, base: base, rev: j["rev"]?.int ?? 0, seq: j["seq"]?.int ?? 0, sent: sent), mine: mine ?? base,
-                    names: (j["names"]?.object ?? [:]).compactMapValues(\.string), left: j["left"].map { $0 == .bool(true) } ?? false, file: j["file"]?.string ?? "")
+                    names: (j["names"]?.object ?? [:]).compactMapValues(\.string), left: j["left"].map { $0 == .bool(true) } ?? false, file: j["file"]?.string ?? "", beside: j["beside"]?.string ?? "")
     }
 }
 
@@ -143,11 +153,21 @@ final class LiveIssue {
     enum Phase { case complete, saving, local }
     /// Everybody else with this issue open, each window its own.
     var peers: [Peer] = []
+    /// Everybody else's mouse, where it's on a page.
+    var spots: [Int: Spot] = [:]
+    struct Spot: Equatable { var page: String, x: Double, y: Double, at = Date() }
     /// What has become of the work, while the issue is edited together; nil when it isn't.
     var phase: Phase?
     @ObservationIgnored private(set) var line: LiveLine?
     /// The issue as it came out of the file just opened, until its line is.
-    @ObservationIgnored var opened: Issue?
+    @ObservationIgnored private var opened: Issue?
+    /// The file as it was when that was read out of it.
+    @ObservationIgnored private var openedFile = ""
+    func reading(_ issue: Issue, from file: String) { opened = issue; openedFile = file }
+    func forgetOpened() { opened = nil; launched = nil }
+    /// The working copy the app started with.
+    @ObservationIgnored private var launched: (issue: Issue, look: String)?
+    func launching(_ issue: Issue) { launched = (issue, LiveKept.look(IssueStore.saveURL.path)) }
     @ObservationIgnored private var leaving: [String: LiveLine] = [:]
     /// Files the server wouldn't open a line for (an older server, a file deleted there): saved the ordinary way.
     @ObservationIgnored private var refused: Set<String> = []
@@ -159,17 +179,37 @@ final class LiveIssue {
         return peers.filter { $0.user != me && seen.insert($0.user).inserted }
     }
 
+    /// Whether this file, open in the window, is one whose changes go as they're made: not for a sync pass to send or bring down.
+    func takes(_ path: String?) -> Bool {
+        guard let path, let store = CloudSync.shared.store, !store.isEditingTemplate, let e = CloudSync.shared.ledger.files[path] else { return false }
+        return e.rev > 0 && !refused.contains(e.id)
+    }
+    /// The version of it on the server that the window is at.
+    func version(of path: String) -> Int? { line?.path == path ? line?.savedAs?.version : nil }
+
     /// Called whenever the open issue, its file or the account may be another: opens the line there should be.
     func check() {
         let cloud = CloudSync.shared
         guard let store = cloud.store, let server = CloudSync.server, let token = cloud.token, !store.isEditingTemplate,
               let path = store.fileURL?.standardizedFileURL.path, let e = cloud.ledger.files[path], e.rev > 0, !refused.contains(e.id) else { leave(); return }
-        if let line, line.id == e.id { line.path = path; line.noteVersion(); line.keep(); opened = nil; return }
+        if let line, line.id == e.id { line.path = path; LiveKept.saw(e.id, path); opened = nil; return }
         if cloud.running { return }                          // it's on its way up: asked again after
         leave()
         leaving.removeValue(forKey: e.id)?.end()
-        // the file was changed by something else since: it goes up as any file does, and then it's opened
-        if let c = LiveKept.read(e.id), opened != nil, !LiveKept.waits(e.id), c.file != LiveKept.look(path) { LiveKept.drop(e.id); cloud.kick(); return }
+        // the app was stopped before the working copy had caught up with what's kept: what's kept is the newer
+        if opened == nil, let l = launched, let c = LiveKept.read(e.id), c.beside != l.look { opened = l.issue; openedFile = c.file }
+        launched = nil
+        if let was = opened {
+            // a newer version was brought down into it after it was read: that's what the window is made from, not what it was
+            // before, which would put everybody's work back
+            if !LiveKept.exists(e.id), openedFile != LiveKept.look(path), let fresh = try? IssueFile.read(URL(fileURLWithPath: path), mediaDir: IssueStore.mediaDir) {
+                if var now = LiveCodec.issue(Merge.apply(LiveCodec.plain(fresh), Merge.diff(LiveCodec.plain(was), LiveCodec.plain(store.issue)))) {
+                    now.stage = store.issue.stage
+                    store.heard(now, was: store.issue, writer: nil)
+                }
+                opened = fresh
+            }
+        }
         let l = LiveLine(id: e.id, path: path, version: e.rev, api: CloudAPI(server: server, token: token), store: store, opened: opened)
         opened = nil
         line = l
@@ -181,16 +221,31 @@ final class LiveIssue {
         guard let l = line else { return }
         line = nil
         peers = []
+        spots = [:]
         phase = nil
         leaving[l.id] = l
         l.leave { [weak self, weak l] in if let l, self?.leaving[l.id] === l { self?.leaving[l.id] = nil } }
     }
-    func refuse(_ id: String) { refused.insert(id); if line?.id == id { line?.end(); line = nil; peers = []; phase = nil } ; LiveKept.drop(id); CloudSync.shared.kick() }
+    func refuse(_ id: String) { refused.insert(id); if line?.id == id { line?.end(); line = nil; peers = []; spots = [:]; phase = nil } ; LiveKept.drop(id); CloudSync.shared.kick() }
     func isOpen(_ id: String) -> Bool { line?.id == id || leaving[id] != nil }
 
     func touched() { line?.soon() }
     func moved() { line?.whereabouts() }
-    func saved() { line?.keep() }
+    /// The working copy has been written: what's kept goes with it. Out of reach of the server (signed out, say) the window still
+    /// goes on from what was kept, so it's only said which working copy that is.
+    func saved() {
+        if let line { line.keep(); return }
+        guard opened == nil, launched == nil, let path = CloudSync.shared.store?.fileURL?.standardizedFileURL.path, let e = CloudSync.shared.ledger.files[path] else { return }
+        LiveKept.saw(e.id, path, beside: true)
+    }
+    /// A file being opened that was edited together before: what was kept of it, which is newer than the file, that's only
+    /// written now and then. Nil when there's nothing kept, or something else has changed the file since.
+    func kept(_ path: String, file: String) -> Issue? {
+        guard let e = CloudSync.shared.ledger.files[path], let c = LiveKept.read(e.id) else { return nil }
+        if !LiveKept.waits(e.id), c.file != file { LiveKept.drop(e.id); return nil }
+        var codec = LiveCodec(names: c.names)
+        return codec.decode(c.mine)
+    }
 }
 
 final class LiveLine {
@@ -207,13 +262,13 @@ final class LiveLine {
     private let version: Int
     private var leftSeq: Int?, left: J?
     private var online = false, ended = false, polling = false
-    private var tries = 0, k = 0, turn = 0
+    private var refusals = 0, tries = 0, k = 0, turn = 0
     private var told: J?
     private var held: [J] = [], working = false, uploading = false
-    private var flushTimer: Timer?, ticker: Timer?, slow: Timer?
+    private var flushTimer: Timer?, ticker: Timer?, mouser: Timer?, slow: Timer?
     private var stream: Task<Void, Never>?
     private var gone: (() -> Void)?
-    private var savedAs: (version: Int, signature: String)?
+    fileprivate var savedAs: (version: Int, signature: String)?
     private let client: String
     private var reopened: J?
 
@@ -228,11 +283,15 @@ final class LiveLine {
             // what's kept is newer than the file, which is only written now and then: it's the one shown, with anything
             // done in the moment since the file was opened
             if let opened { reopened = LiveCodec.plain(opened) }
-            if c.left { leftSeq = c.together.sent?.seq ?? c.together.seq; left = c.mine }
+            // had the server heard from this window after that was written, it had all of it: a change holds everything up to then
+            leftSeq = c.together.seq; left = c.mine
         } else { client = "mac-" + UUID().uuidString }
-        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.pump(); self?.whereabouts() }
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.pump(); self?.whereabouts(); self?.stillness() }
         RunLoop.main.add(t, forMode: .common)
         ticker = t
+        let m = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.mouse() }
+        RunLoop.main.add(m, forMode: .common)
+        mouser = m
         if let was = reopened, let kept = raw {
             reopened = nil
             let here = Merge.diff(was, LiveCodec.plain(store.issue))
@@ -304,7 +363,7 @@ final class LiveLine {
         held = []
         tries += 1
         say()
-        let wait = tries == 1 ? 0.1 : min(8, 0.25 * pow(2, Double(tries))) * Double.random(in: 0.6...1.2), turn = turn
+        let wait = refusals > 2 ? min(30, 0.25 * pow(2, Double(refusals))) : tries == 1 ? 0.1 : min(8, 0.25 * pow(2, Double(tries))) * Double.random(in: 0.6...1.2), turn = turn
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in if let self, self.turn == turn { self.dial() } }
     }
 
@@ -332,7 +391,7 @@ final class LiveLine {
         ended = true
         turn += 1
         stream?.cancel()
-        for t in [flushTimer, ticker, slow] { t?.invalidate() }
+        for t in [flushTimer, ticker, mouser, slow] { t?.invalidate() }
     }
 
     // MARK: the window's issue
@@ -368,8 +427,11 @@ final class LiveLine {
         switch m["t"]?.string {
         case "gone": LiveIssue.shared.refuse(id); end()
         case "at": peer(m["n"]?.int) { $0.at = Peer.At(m["at"]) }
+        case "point":
+            guard store != nil, let n = m["n"]?.int else { return }
+            LiveIssue.shared.spots[n] = m["point"].flatMap { p in p["page"]?.string.map { .init(page: $0.uppercased(), x: p["x"]?.number ?? 0, y: p["y"]?.number ?? 0) } }
         case "join": if let p = m["person"].flatMap(Peer.init), store != nil { LiveIssue.shared.peers.append(p); PeerFields.redraw() }
-        case "leave": if store != nil { LiveIssue.shared.peers.removeAll { $0.id == m["n"]?.int }; PeerFields.redraw() }
+        case "leave": if store != nil { LiveIssue.shared.peers.removeAll { $0.id == m["n"]?.int }; m["n"]?.int.map { LiveIssue.shared.spots[$0] = nil }; PeerFields.redraw() }
         default: held.append(m); pump()
         }
     }
@@ -411,11 +473,10 @@ final class LiveLine {
             tries = 0
             online = true
             told = nil
-            if store != nil { LiveIssue.shared.peers = (m["people"]?.list ?? []).compactMap(Peer.init) }
+            pointed = .null
+            if store != nil { LiveIssue.shared.spots = [:]; LiveIssue.shared.peers = (m["people"]?.list ?? []).compactMap(Peer.init) }
             put(to, writer: nil)
             savedAs = m["version"]?.int.map { ($0, m["signature"]?.string ?? "") }
-            noteVersion()
-            keep()
             flush(); whereabouts(); say(); finish(); PeerFields.redraw()
         case "op":
             guard let rev = m["rev"]?.int else { return }
@@ -425,6 +486,7 @@ final class LiveLine {
                 await fetch(Merge.apply(t.base, ops))
                 guard turn == self.turn else { return }
             }
+            if ops == nil { refusals = 0 }
             guard let mine = mine() else { return }
             if let at = m["at"] { peer(n) { $0.at = Peer.At(at) } }
             guard let to = together?.heard(rev, ops, mine) else { again(); return }
@@ -432,22 +494,12 @@ final class LiveLine {
             flush(); say(); finish()
         case "saved":
             savedAs = m["version"]?.int.map { ($0, m["signature"]?.string ?? "") }
-            noteVersion()
             if store != nil { CloudSync.shared.schedulePages(after: CloudSync.pagesDelay) }
         case "check":
             if let t = together, t.sent == nil, m["rev"]?.int == t.rev, let s = m["sum"]?.number, s != Double(Merge.sum(t.base)) { NSLog("Typeset: this copy had come to differ"); again() }
         default: break
         }
     }
-    /// The ledger goes by the version this copy is at.
-    func noteVersion() {
-        guard let savedAs, !CloudSync.shared.running, var e = CloudSync.shared.ledger.files[path], e.id == id, e.rev != savedAs.version else { return }
-        e.rev = savedAs.version
-        e.signature = savedAs.signature
-        CloudSync.shared.ledger.files[path] = e
-        CloudSync.shared.saveLedger()
-    }
-
     private func fetch(_ doc: J) async {
         let need = codec.missing(in: doc)
         guard !need.isEmpty else { return }
@@ -521,6 +573,34 @@ final class LiveLine {
         k += 1
         push(.obj(["at": at, "k": .num(Double(k))]), change: false)
     }
+    /// Where the mouse is on a page, for the others: looked at twenty times a second, said only when it has moved, one at a time,
+    /// so a slow line has fewer of them and never old ones.
+    private var pointed = J.null, pointing = false
+    private func mouse() {
+        guard online, !ended, !pointing, let store, !LiveIssue.shared.peers.isEmpty else { return }
+        guard store.issue.stage == .pages || pointed != .null || LivePages.put != nil else { return }
+        point(LivePages.put ?? (store.issue.stage == .pages ? LivePages.mouse(store) : .null))
+    }
+    func point(_ p: J) {
+        guard p != pointed, !pointing, online, !ended else { return }
+        pointed = p
+        pointing = true
+        k += 1
+        let body = J.obj(["point": p, "k": .num(Double(k))]).data(), api = api, route = "/together/push?\(query)"
+        Task.detached(priority: .utility) { [weak self] in
+            var r = api.request("POST", route)
+            r.timeoutInterval = 2
+            r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            _ = try? await CloudAPI.session.upload(for: r, from: body)
+            await MainActor.run { self?.pointing = false }
+        }
+    }
+    /// A mouse that hasn't moved for a while goes from the page.
+    private func stillness() {
+        guard store != nil, !LiveIssue.shared.spots.isEmpty else { return }
+        let old = LiveIssue.shared.spots.filter { $0.value.at.timeIntervalSinceNow < -5 }
+        for n in old.keys { LiveIssue.shared.spots[n] = nil }
+    }
     private func push(_ m: J, change: Bool) {
         let turn = turn, api = api, route = "/together/push?\(query)"
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -528,6 +608,7 @@ final class LiveLine {
             for n in 0..<3 {
                 let status = (try? await api.send("POST", route, body: body))?.1 ?? 0
                 if status == 200 || !change { return }
+                if status == 409 { await MainActor.run { self?.refusals += 1 } }
                 if status == 0 || status == 429 || status >= 500, n < 2 { try? await Task.sleep(for: .milliseconds(700)); continue }
                 break
             }
@@ -552,9 +633,29 @@ final class LiveLine {
             slow = t
         } else if live.phase != now { live.phase = now }
     }
-    /// Written beside the working copy each time that is (`IssueStore.saveNow`).
+    /// Written beside the working copy each time that is (`IssueStore.saveNow`) and at no other time: were this the newer of the
+    /// two, what others had done in between would look, at the next launch, to have been taken out here.
     func keep(leaving: Bool = false) {
         guard store != nil, let t = together, let mine = mine() else { return }
         LiveKept.write(id, .init(together: t, mine: mine, names: codec.names, left: leaving, file: LiveKept.look(path)))
+    }
+}
+
+/// The pages on the screen, to tell which of them the mouse is on and where.
+enum LivePages {
+    private static let all = NSHashTable<PageDropView>.weakObjects()
+    static func add(_ v: PageDropView) { all.add(v) }
+    /// Where the mouse is said to be when there's no window (LiveHeadless.swift).
+    static var put: J?
+    static func mouse(_ store: IssueStore) -> J {
+        guard NSApp.isActive else { return .null }
+        for v in all.allObjects {
+            guard let w = v.window, w.isKeyWindow, !v.isHiddenOrHasHiddenAncestor else { continue }
+            let at = v.convert(w.mouseLocationOutsideOfEventStream, from: nil)
+            guard v.pageRect.contains(at), v.visibleRect.contains(at), let page = store.issue.layout?.pages[safe: v.index] else { continue }
+            let p = v.pagePoint(at)
+            return .obj(["page": .str(page.id.uuidString), "x": .num((p.x * 10).rounded() / 10), "y": .num((p.y * 10).rounded() / 10)])
+        }
+        return .null
     }
 }

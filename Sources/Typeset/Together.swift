@@ -237,7 +237,8 @@ enum Merge {
         for k in Set(a.keys).union(b.keys).sorted() {
             if top, own.contains(k) { continue }
             let here = path + [k]
-            guard let y = b[k] else { out.append(.clear(here)); continue }
+            // a picture's name stays: somebody may be putting it back
+            guard let y = b[k] else { if path.first != "$media", k != "$media" { out.append(.clear(here)) }; continue }
             guard let x = a[k] else { out.append(.set(here, y)); continue }
             if x == y { continue }
             if texts.contains(k), let s = x.string, let t = y.string { out.append(.text(here, textDiff(s, t))) }

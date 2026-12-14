@@ -122,7 +122,7 @@ extension SelfTest {
         Library.shared.note(customURL, kind: .template)
         do {
             s.issue.volume = "CXLV"; s.issue.edition = "IX"
-            s.saveNow()
+            step { s.saveNow() }
             let started = try s.newIssue(dropMissing: true, saveTo: { dir.appendingPathComponent("Before.typeset") }, template: { custom })
             let l = s.issue.layout
             check("New Issue from a template starts with its pages and components, no stories",

@@ -221,3 +221,55 @@ struct PeerOutlines: View {
         .allowsHitTesting(false)
     }
 }
+
+/// Everybody else's mouse on a page, in their colour and with their name, gliding from one place to the next.
+struct PeerPointers: View {
+    @Environment(IssueStore.self) private var store
+    @State private var live = LiveIssue.shared
+    let index: Int
+
+    var body: some View {
+        let z = store.zoom, id = store.issue.layout?.pages[safe: index]?.id.uuidString
+        ZStack(alignment: .topLeading) {
+            ForEach(live.peers.filter { live.spots[$0.id]?.page == id }) { p in
+                if let s = live.spots[p.id] {
+                    PeerArrow(name: p.first, color: Color(nsColor: p.color))
+                        .modifier(Glide(x: s.x, y: s.y, zoom: z))
+                        .animation(.linear(duration: 0.09), value: s)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// Glides in the page's own points, so a change of zoom moves it at once.
+    private struct Glide: ViewModifier, Animatable {
+        var x: Double, y: Double, zoom: CGFloat
+        var animatableData: AnimatablePair<Double, Double> { get { .init(x, y) } set { x = newValue.first; y = newValue.second } }
+        func body(content: Content) -> some View { content.offset(x: x * zoom - 2, y: y * zoom - 1.5) }
+    }
+}
+
+private struct PeerArrow: View {
+    let name: String
+    let color: Color
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            let arrow = Path { p in
+                p.move(to: CGPoint(x: 2, y: 1.5))
+                for (x, y) in [(2, 15.7), (5.9, 12.1), (8.3, 17.7), (11, 16.5), (8.6, 11.1), (14, 10.8)] { p.addLine(to: CGPoint(x: x, y: y)) }
+                p.closeSubpath()
+            }
+            arrow.fill(color)
+            arrow.stroke(.white, style: StrokeStyle(lineWidth: 1.4, lineJoin: .round))
+            Text(name).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                .background(color, in: RoundedRectangle(cornerRadius: 7))
+                .fixedSize().offset(x: 14, y: 16)
+        }
+        .frame(width: 18, height: 20, alignment: .topLeading)
+        .shadow(color: .black.opacity(0.3), radius: 1.5, y: 1)
+    }
+}

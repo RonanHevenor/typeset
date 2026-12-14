@@ -39,6 +39,7 @@ final class IssueStore {
         }
         selection = issue.articles.first?.id
         historyBase = issue
+        LiveIssue.shared.launching(issue)
         restoreDocument()
         // a save still waiting when the app quits is written before it goes
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -125,7 +126,7 @@ final class IssueStore {
 
     /// The step the window was left on, when nothing else is waiting to be saved.
     private func saveStep() {
-        if stepMoved, let data = try? Self.encoder().encode(issue) { try? data.write(to: Self.saveURL, options: .atomic) }
+        if stepMoved, let data = try? Self.encoder().encode(issue) { try? data.write(to: Self.saveURL, options: .atomic); LiveIssue.shared.saved() }
         stepMoved = false
     }
 

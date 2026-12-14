@@ -279,7 +279,7 @@ final class CloudSync {
 
             let paths = await IssueShelf.shared.everyPath()
             let open = store?.fileURL?.standardizedFileURL.path
-            let live = LiveIssue.shared.line?.path
+            let live = LiveIssue.shared.line?.path ?? (LiveIssue.shared.takes(open) ? open : nil)
             let engine = CloudEngine(api: api, me: me, piece: max(256 * 1024, min(status.piece, 32 << 20)), ledger: ledger, server: listing.files)
             let busyNow: () -> Void = { [weak self] in DispatchQueue.main.async { if self?.state != .syncing { self?.state = .syncing } } }
             let outcome = try await Task.detached(priority: .utility) { [engine] in

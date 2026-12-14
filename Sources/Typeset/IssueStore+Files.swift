@@ -213,6 +213,7 @@ extension IssueStore {
     /// `staying`: the window keeps the step it is on, whichever one the file was left at.
     func open(_ url: URL, staying: Bool = false) throws {
         if url.pathExtension.lowercased() == IssueTemplate.fileExtension { try openTemplate(url); return }
+        let file = LiveKept.look(url.standardizedFileURL.path)
         var opened = try IssueFile.read(url, mediaDir: Self.mediaDir)
         if staying, !isEditingTemplate { opened.stage = issue.stage }
         flushSave()
@@ -221,7 +222,10 @@ extension IssueStore {
             try? FileManager.default.copyItem(at: Self.saveURL,
                                               to: Self.supportDir.appendingPathComponent("issue-before-open-\(f.string(from: Date())).json"))
         }
+        let kept = LiveIssue.shared.kept(url.standardizedFileURL.path, file: file)
+        if var k = kept { k.stage = opened.stage; opened = k }
         replaceIssue(with: opened)
+        if kept == nil { LiveIssue.shared.reading(opened, from: file) }
         markSaved(as: url)
     }
 
@@ -260,8 +264,8 @@ extension IssueStore {
 
     func replaceIssue(with new: Issue) {
         LiveIssue.shared.leave()                 // before anything of the new one is in the window
+        LiveIssue.shared.forgetOpened()
         forgetOthers()
-        defer { LiveIssue.shared.opened = issue }
         StepSlide.shared.forget()
         inPlace = nil
         canvasSelection = nil

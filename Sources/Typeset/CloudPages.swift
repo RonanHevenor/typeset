@@ -128,7 +128,7 @@ extension CloudSync {
                 try? await Task.sleep(for: .milliseconds(15))
             }
             let stories = keep(try JSONSerialization.data(withJSONObject: parts.stories, options: [.sortedKeys]))
-            let body = try JSONSerialization.data(withJSONObject: ["rev": entry.rev, "count": pages.count, "pages": changed, "stories": stories])
+            let body = try JSONSerialization.data(withJSONObject: ["rev": LiveIssue.shared.version(of: path) ?? entry.rev, "count": pages.count, "pages": changed, "stories": stories])
             if case .complete = state { state = .syncing }
             for _ in 0..<3 {
                 let (data, status) = try await api.send("POST", "/files/\(entry.id)/pages", body: body)
